@@ -100,6 +100,25 @@ describe('rider operations API', () => {
     assert.equal(issue.status, 200);
     const issues = await request('/admin/deliveries/issues', { token: admin });
     assert.ok(issues.payload.data.some((order) => order.orderNumber === orderNumber));
+    const issueOrder = issues.payload.data.find((order) => order.orderNumber === orderNumber);
+    assert.equal(issueOrder.rider.issueNote, 'Customer did not answer at the sample address.');
+    assert.equal(issueOrder.rider.issueType, 'customer_unavailable');
+
+    const noNoteOrder = await createDelivery(customer);
+    await request(`/admin/deliveries/${noNoteOrder}/assign`, {
+      method: 'POST',
+      token: admin,
+      body: { riderId: 'usr-rider' }
+    });
+    const noNoteIssue = await request(`/rider/deliveries/${noNoteOrder}/issue`, {
+      method: 'POST',
+      token: rider,
+      body: { issueType: 'delivery_delay' }
+    });
+    assert.equal(noNoteIssue.status, 200);
+    const refreshedIssues = await request('/admin/deliveries/issues', { token: admin });
+    const noNoteRecord = refreshedIssues.payload.data.find((order) => order.orderNumber === noNoteOrder);
+    assert.equal(noNoteRecord.rider.issueNote, '');
   });
 
   it('supports the real warehouse-to-admin-to-rider visibility workflow', async () => {

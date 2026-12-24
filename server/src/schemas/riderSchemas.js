@@ -18,6 +18,6 @@ export const issue = z.object({
   params: orderParam.shape.params,
   body: z.object({
     issueType: z.enum(['customer_unavailable', 'incorrect_address', 'customer_requested_cancellation', 'delivery_delay', 'other']),
-    note: z.string().trim().min(3).max(500)
+    note: z.string().trim().max(500).optional().default('')
   })
 });
