@@ -140,6 +140,17 @@ export function OrderTrackingPage() {
         </div>
       </Card>
 
+      {order.rider?.deliveryPin && !order.rider?.deliveryPinUsedAt && (
+        <Card className="border-brand/30 bg-brand-soft p-6">
+          <SectionHeading
+            eyebrow="Simulated prototype verification"
+            title="Your delivery PIN"
+            description="Share this demo PIN with the rider only when your order arrives. This is not a production security credential."
+          />
+          <p className="mt-4 text-4xl font-extrabold tracking-[0.3em] text-brand">{order.rider.deliveryPin}</p>
+        </Card>
+      )}
+
       <OrderDetails order={order} />
 
       <div className="flex flex-wrap items-center gap-3">

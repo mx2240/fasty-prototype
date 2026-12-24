@@ -193,3 +193,23 @@ export const listWarehouseMovements = (productId, token) =>
   warehouse(`/inventory/${encodeURIComponent(productId)}/movements`, {}, token);
 export const listWarehouseActivity = (params = {}, token) =>
   warehouse(`/activity?${new URLSearchParams(params)}`, {}, token);
+
+const rider = (path, options = {}, token) =>
+  apiRequest(`/rider${path}`, { ...options, demoToken: token });
+export const getRiderOverview = (token) => rider('/overview', {}, token);
+export const listRiderDeliveries = (params = {}, token) =>
+  rider(`/deliveries?${new URLSearchParams(params)}`, {}, token);
+export const getRiderDelivery = (orderNumber, token) =>
+  rider(`/deliveries/${encodeURIComponent(orderNumber)}`, {}, token);
+export const collectRiderDelivery = (orderNumber, bagIds, token) =>
+  rider(`/deliveries/${encodeURIComponent(orderNumber)}/collect`, { method: 'POST', body: { bagIds } }, token);
+export const completeRiderDelivery = (orderNumber, pin, token) =>
+  rider(`/deliveries/${encodeURIComponent(orderNumber)}/deliver`, { method: 'POST', body: { pin } }, token);
+export const reportRiderIssue = (orderNumber, body, token) =>
+  rider(`/deliveries/${encodeURIComponent(orderNumber)}/issue`, { method: 'POST', body }, token);
+export const listRiderActivity = (token) => rider('/activity', {}, token);
+export const listAdminDeliveries = (params = {}, token) =>
+  admin(`/deliveries?${new URLSearchParams(params)}`, {}, token);
+export const listAdminDeliveryIssues = (token) => admin('/deliveries/issues', {}, token);
+export const assignAdminRider = (orderNumber, riderId, token) =>
+  admin(`/deliveries/${encodeURIComponent(orderNumber)}/assign`, { method: 'POST', body: { riderId } }, token);

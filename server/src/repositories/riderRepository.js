@@ -1,0 +1,163 @@
+import { randomInt } from 'node:crypto';
+import { env } from '../config/env.js';
+import { Order } from '../models/Order.js';
+import { memoryStore } from './memoryStore.js';
+import { userRepository } from './userRepository.js';
+import { warehouseRepository } from './warehouseRepository.js';
+import { badRequest, conflict, forbidden, notFound } from '../utils/ApiError.js';
+
+const normalize = (doc) => {
+  if (!doc) return null;
+  const source = typeof doc.toObject === 'function' ? doc.toObject() : { ...doc };
+  return {
+    ...source,
+    id: String(source._id ?? source.id ?? source.orderNumber),
+    rider: { status: '', ...(source.rider || {}) },
+    warehouse: { stage: 'new', ...(source.warehouse || {}) }
+  };
+};
+const findMemory = (orderNumber) => memoryStore.orders.find((item) => item.orderNumber === orderNumber);
+const pin = () => String(randomInt(100000, 1000000));
+const riderView = (order) => {
+  if (!order) return order;
+  const view = { ...order, rider: { ...(order.rider || {}) } };
+  delete view.rider.deliveryPin;
+  return view;
+};
+
+export const riderRepository = {
+  async listAssigned(riderId, { status = 'all' } = {}) {
+    const records = env.dbMode === 'mongodb'
+      ? await Order.find({ 'rider.riderId': riderId, fulfilmentMethod: 'delivery' }).sort({ createdAt: -1 }).lean()
+      : memoryStore.orders.filter((item) => item.rider?.riderId === riderId && item.fulfilmentMethod === 'delivery');
+    return records.map(normalize)
+      .filter((order) => status === 'all' || order.rider.status === status)
+      .map(riderView);
+  },
+  async get(orderNumber) {
+    const record = env.dbMode === 'mongodb'
+      ? await Order.findOne({ orderNumber }).lean()
+      : findMemory(orderNumber);
+    return normalize(record);
+  },
+  async save(orderNumber, patch) {
+    if (env.dbMode === 'mongodb') {
+      return normalize(await Order.findOneAndUpdate({ orderNumber }, { $set: patch }, { new: true, runValidators: true }).lean());
+    }
+    const index = memoryStore.orders.findIndex((item) => item.orderNumber === orderNumber);
+    if (index < 0) return null;
+    const current = memoryStore.orders[index];
+    const next = { ...current };
+    for (const [key, value] of Object.entries(patch)) {
+      const parts = key.split('.');
+      let target = next;
+      parts.slice(0, -1).forEach((part) => { target[part] = { ...(target[part] || {}) }; target = target[part]; });
+      target[parts.at(-1)] = value;
+    }
+    memoryStore.orders[index] = { ...next, updatedAt: new Date().toISOString() };
+    return normalize(memoryStore.orders[index]);
+  },
+  async assign(orderNumber, riderId, actor) {
+    const order = await this.get(orderNumber);
+    if (!order) throw notFound('Order not found');
+    if (order.fulfilmentMethod !== 'delivery') throw badRequest('Only delivery orders can be assigned to a rider');
+    if (order.warehouse.stage !== 'ready_dispatch' || !order.warehouse.handedOverAt) {
+      throw badRequest('Order must be ready and handed over by the warehouse first');
+    }
+    const rider = (await userRepository.listAll()).find((user) => user.id === riderId && user.role === 'rider' && user.isActive !== false);
+    if (!rider) throw badRequest('Select an active rider demo account');
+    if (order.rider?.riderId && order.rider.riderId !== riderId && order.rider.status !== 'issue') {
+      throw conflict('Order is already assigned to another rider');
+    }
+    const updated = await this.save(orderNumber, {
+      rider: {
+        ...(order.rider || {}),
+        riderId: rider.id,
+        riderName: rider.name,
+        assignedAt: new Date(),
+        status: 'assigned',
+        deliveryPin: order.rider?.deliveryPin || pin(),
+        issueType: '',
+        issueNote: ''
+      }
+    });
+    await warehouseRepository.activity({
+      orderNumber,
+      type: 'rider_assigned',
+      message: `${actor.name} assigned ${rider.name} to the delivery`,
+      user: actor
+    });
+    return updated;
+  },
+  async collect(orderNumber, riderId, bagIds, user) {
+    const order = await this.get(orderNumber);
+    if (!order) throw notFound('Order not found');
+    if (order.rider?.riderId !== riderId) throw forbidden('This delivery is not assigned to you');
+    if (order.rider.status !== 'assigned') throw badRequest('This delivery cannot be collected in its current state');
+    if (!order.warehouse.handedOverAt) throw badRequest('Warehouse handover has not been recorded');
+    const expected = (order.warehouse.bags || []).map((bag) => bag.bagId).sort();
+    const received = [...new Set(bagIds)].sort();
+    if (expected.length !== received.length || expected.some((id, index) => id !== received[index])) {
+      throw badRequest('Bag verification failed: expected exactly the warehouse bag references');
+    }
+    const updated = await this.save(orderNumber, {
+      status: 'out_for_delivery',
+      'rider.status': 'collected',
+      'rider.collectedAt': new Date()
+    });
+    await warehouseRepository.activity({
+      orderNumber,
+      type: 'rider_collected',
+      message: `${user.name} collected ${expected.length} verified bag(s)`,
+      user
+    });
+    return updated;
+  },
+  async deliver(orderNumber, riderId, submittedPin, user) {
+    const order = await this.get(orderNumber);
+    if (!order) throw notFound('Order not found');
+    if (order.rider?.riderId !== riderId) throw forbidden('This delivery is not assigned to you');
+    if (order.status !== 'out_for_delivery' || order.rider.status !== 'collected') {
+      throw badRequest('Delivery must be collected before confirmation');
+    }
+    if (order.rider.deliveryPin !== submittedPin) throw badRequest('The simulated delivery PIN is incorrect');
+    const updated = await this.save(orderNumber, {
+      status: 'delivered',
+      'rider.status': 'delivered',
+      'rider.deliveredAt': new Date(),
+      'rider.deliveryPinUsedAt': new Date()
+    });
+    await warehouseRepository.activity({
+      orderNumber,
+      type: 'delivery_completed',
+      message: `${user.name} completed delivery with the simulated PIN`,
+      user
+    });
+    return updated;
+  },
+  async reportIssue(orderNumber, riderId, input, user) {
+    const order = await this.get(orderNumber);
+    if (!order) throw notFound('Order not found');
+    if (order.rider?.riderId !== riderId) throw forbidden('This delivery is not assigned to you');
+    if (['delivered', 'cancelled'].includes(order.status)) throw badRequest('Completed deliveries cannot receive new issues');
+    const updated = await this.save(orderNumber, {
+      'rider.status': 'issue',
+      'rider.issueType': input.issueType,
+      'rider.issueNote': input.note,
+      'rider.issueAt': new Date()
+    });
+    await warehouseRepository.activity({
+      orderNumber,
+      type: 'delivery_issue',
+      message: `${user.name} reported ${input.issueType}: ${input.note}`,
+      user
+    });
+    return updated;
+  },
+  async listIssues() {
+    const records = env.dbMode === 'mongodb'
+      ? await Order.find({ 'rider.status': 'issue' }).sort({ 'rider.issueAt': -1 }).lean()
+      : memoryStore.orders.filter((item) => item.rider?.status === 'issue');
+    return records.map(normalize);
+  }
+};

@@ -10,6 +10,7 @@ import {
   Settings,
   ShieldCheck,
   Store,
+  Truck,
   Tags,
   Users,
   X
@@ -26,6 +27,7 @@ const NAV_ITEMS = [
   { to: '/admin/banners', label: 'Banners', icon: ImageIcon },
   { to: '/admin/users', label: 'Users', icon: Users },
   { to: '/admin/settings', label: 'Settings', icon: Settings }
+  ,{ to: '/admin/deliveries', label: 'Delivery oversight', icon: Truck }
 ];
 
 export function AdminShell({ children }) {

@@ -129,6 +129,9 @@ export function Header() {
             <Link to="/warehouse" className="hover:text-brand-dark">
               Warehouse
             </Link>
+            <Link to="/rider" className="hover:text-brand-dark">
+              Rider
+            </Link>
             <Link to="/#roadmap" className="hover:text-brand-dark">
               Roadmap
             </Link>

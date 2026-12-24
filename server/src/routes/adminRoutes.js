@@ -33,6 +33,8 @@ import {
 import { listUsers, getUser, updateUser } from '../controllers/adminUserController.js';
 import { getSettings, updateSettings } from '../controllers/adminSettingController.js';
 import * as schemas from '../schemas/adminSchemas.js';
+import * as deliveryController from '../controllers/adminDeliveryController.js';
+import * as deliverySchemas from '../schemas/adminDeliverySchemas.js';
 
 const router = Router();
 
@@ -73,5 +75,9 @@ router.patch('/users/:id', validate(schemas.userIdPatchSchema), updateUser);
 
 router.get('/settings', getSettings);
 router.patch('/settings', validate(schemas.storeSettingsUpdateSchema), updateSettings);
+
+router.get('/deliveries/issues', deliveryController.listIssues);
+router.get('/deliveries', validate(deliverySchemas.deliveryQuery), deliveryController.listDeliveries);
+router.post('/deliveries/:orderNumber/assign', validate(deliverySchemas.assign), deliveryController.assignRider);
 
 export default router;

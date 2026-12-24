@@ -27,9 +27,13 @@ import { AdminBannerFormPage } from './admin/pages/AdminBannerFormPage.jsx';
 import { AdminUsersPage } from './admin/pages/AdminUsersPage.jsx';
 import { AdminUserDetailPage } from './admin/pages/AdminUserDetailPage.jsx';
 import { AdminSettingsPage } from './admin/pages/AdminSettingsPage.jsx';
+import { AdminDeliveryPage } from './admin/pages/AdminDeliveryPage.jsx';
 import { WarehouseShell } from './warehouse/WarehouseShell.jsx';
 import { RequireWarehouse } from './warehouse/RequireWarehouse.jsx';
 import { WarehouseOverviewPage, WarehouseOrdersPage, WarehouseOrderDetailPage, WarehouseInventoryPage, WarehouseActivityPage } from './warehouse/WarehousePages.jsx';
+import { RiderShell } from './rider/RiderShell.jsx';
+import { RequireRider } from './rider/RequireRider.jsx';
+import { RiderOverviewPage, RiderDeliveriesPage, RiderDeliveryDetailPage, RiderActivityPage } from './rider/RiderPages.jsx';
 
 function ScrollManager() {
   const { pathname, hash } = useLocation();
@@ -68,6 +72,7 @@ function AdminRoutes() {
       <Route path="/admin/users" element={<RequireAdmin><AdminUsersPage /></RequireAdmin>} />
       <Route path="/admin/users/:id" element={<RequireAdmin><AdminUserDetailPage /></RequireAdmin>} />
       <Route path="/admin/settings" element={<RequireAdmin><AdminSettingsPage /></RequireAdmin>} />
+      <Route path="/admin/deliveries" element={<RequireAdmin><AdminDeliveryPage /></RequireAdmin>} />
     </Routes>
   );
 }
@@ -75,6 +80,7 @@ function AdminRoutes() {
 export default function App() {
   const { pathname } = useLocation();
   const isWarehouseArea = pathname.startsWith('/warehouse');
+  const isRiderArea = pathname.startsWith('/rider');
   const isAdminArea = pathname.startsWith('/admin');
 
   if (isWarehouseArea) {
@@ -95,6 +101,23 @@ export default function App() {
           </Routes>
         </WarehouseShell>
       </RequireWarehouse>
+    );
+  }
+
+  if (isRiderArea) {
+    return (
+      <RequireRider>
+        <RiderShell>
+          <ScrollManager />
+          <Routes>
+            <Route path="/rider" element={<RiderOverviewPage />} />
+            <Route path="/rider/deliveries" element={<RiderDeliveriesPage />} />
+            <Route path="/rider/deliveries/:orderNumber" element={<RiderDeliveryDetailPage />} />
+            <Route path="/rider/history" element={<RiderDeliveriesPage history />} />
+            <Route path="/rider/activity" element={<RiderActivityPage />} />
+          </Routes>
+        </RiderShell>
+      </RequireRider>
     );
   }
 

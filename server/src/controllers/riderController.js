@@ -1,0 +1,62 @@
+import { riderRepository } from '../repositories/riderRepository.js';
+import { warehouseRepository } from '../repositories/warehouseRepository.js';
+import { sendSuccess } from '../utils/ApiResponse.js';
+import { asyncHandler } from '../utils/asyncHandler.js';
+import { notFound } from '../utils/ApiError.js';
+
+export const overview = asyncHandler(async (req, res) => {
+  const orders = await riderRepository.listAssigned(req.demoUser.id);
+  const count = (status) => orders.filter((order) => order.rider.status === status).length;
+  const allowedOrders = new Set(orders.map((order) => order.orderNumber));
+  sendSuccess(res, {
+    data: {
+      assigned: orders,
+      counts: {
+        assigned: count('assigned'),
+        awaitingCollection: count('assigned'),
+        outForDelivery: count('collected'),
+        completed: count('delivered'),
+        issues: count('issue')
+      },
+      recentActivity: (await warehouseRepository.listActivity({ limit: 100 }))
+        .filter((item) => allowedOrders.has(item.orderNumber))
+        .slice(0, 10)
+    },
+    meta: { prototype: true, note: 'Rider data is simulated; no GPS tracking is active.' }
+  });
+});
+
+export const listDeliveries = asyncHandler(async (req, res) => {
+  const deliveries = await riderRepository.listAssigned(req.demoUser.id, req.validated.query);
+  sendSuccess(res, { data: deliveries, meta: { count: deliveries.length } });
+});
+
+export const getDelivery = asyncHandler(async (req, res) => {
+  const order = await riderRepository.get(req.validated.params.orderNumber);
+  if (!order) throw notFound('Delivery not found');
+  if (order.rider?.riderId !== req.demoUser.id) throw notFound('Delivery not found');
+  delete order.rider.deliveryPin;
+  sendSuccess(res, { data: order });
+});
+
+export const collect = asyncHandler(async (req, res) => sendSuccess(res, {
+  data: await riderRepository.collect(req.validated.params.orderNumber, req.demoUser.id, req.validated.body.bagIds, req.demoUser),
+  message: 'Verified bags collected from warehouse'
+}));
+
+export const deliver = asyncHandler(async (req, res) => sendSuccess(res, {
+  data: await riderRepository.deliver(req.validated.params.orderNumber, req.demoUser.id, req.validated.body.pin, req.demoUser),
+  message: 'Demo delivery completed'
+}));
+
+export const issue = asyncHandler(async (req, res) => sendSuccess(res, {
+  data: await riderRepository.reportIssue(req.validated.params.orderNumber, req.demoUser.id, req.validated.body, req.demoUser),
+  message: 'Delivery issue reported for admin review'
+}));
+
+export const activity = asyncHandler(async (req, res) => {
+  const orders = await riderRepository.listAssigned(req.demoUser.id);
+  const allowed = new Set(orders.map((order) => order.orderNumber));
+  const entries = (await warehouseRepository.listActivity({ limit: 200 })).filter((item) => allowed.has(item.orderNumber));
+  sendSuccess(res, { data: entries });
+});

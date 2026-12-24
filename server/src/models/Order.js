@@ -84,6 +84,23 @@ const orderSchema = new mongoose.Schema(
         packedBy: String,
         packedAt: Date
       }]
+    },
+    rider: {
+      riderId: { type: String, default: '' },
+      riderName: { type: String, default: '' },
+      assignedAt: Date,
+      status: {
+        type: String,
+        enum: ['', 'assigned', 'collected', 'out_for_delivery', 'delivered', 'issue'],
+        default: ''
+      },
+      collectedAt: Date,
+      deliveredAt: Date,
+      deliveryPin: { type: String, default: '' },
+      deliveryPinUsedAt: Date,
+      issueType: { type: String, default: '' },
+      issueNote: { type: String, default: '' },
+      issueAt: Date
     }
   },
   { timestamps: true }
