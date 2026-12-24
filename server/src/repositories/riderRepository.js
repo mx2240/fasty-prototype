@@ -66,7 +66,8 @@ export const riderRepository = {
     }
     const rider = (await userRepository.listAll()).find((user) => user.id === riderId && user.role === 'rider' && user.isActive !== false);
     if (!rider) throw badRequest('Select an active rider demo account');
-    if (order.rider?.riderId && order.rider.riderId !== riderId && order.rider.status !== 'issue') {
+    if (order.rider?.riderId && order.rider.status !== 'issue') {
+      if (order.rider.riderId === riderId) throw conflict('This rider is already assigned to the order');
       throw conflict('Order is already assigned to another rider');
     }
     const updated = await this.save(orderNumber, {

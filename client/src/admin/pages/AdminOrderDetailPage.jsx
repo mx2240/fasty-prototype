@@ -159,6 +159,31 @@ export function AdminOrderDetailPage() {
         </Card>
       </div>
 
+      {order.fulfilmentMethod === 'delivery' && (
+        <Card className="p-6">
+          <SectionHeading
+            eyebrow="Rider assignment"
+            title={order.rider?.riderName || 'No rider assigned'}
+            description={
+              order.rider?.assignedAt
+                ? `Assigned ${new Date(order.rider.assignedAt).toLocaleString()} · ${order.rider.status || 'assigned'}`
+                : 'Rider assignment is managed from Delivery oversight after warehouse handover.'
+            }
+          />
+          <div className="mt-4 flex flex-wrap items-center gap-3">
+            <Badge tone={order.rider?.riderId ? 'success' : 'warning'}>
+              {order.rider?.riderId ? order.rider.status || 'assigned' : 'Unassigned'}
+            </Badge>
+            <Link
+              to="/admin/deliveries"
+              className="rounded-xl border border-surface-border px-4 py-2 text-sm font-bold text-brand hover:border-brand"
+            >
+              Open rider deliveries
+            </Link>
+          </div>
+        </Card>
+      )}
+
       <Card className="p-6">
         <SectionHeading
           eyebrow="Items"

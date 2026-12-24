@@ -153,6 +153,9 @@ export const getAdminSettings = (token) => apiRequest('/admin/settings', { demoT
 export const updateAdminSettings = (patch, token) =>
   apiRequest('/admin/settings', { method: 'PATCH', body: patch, demoToken: token });
 
+const admin = (path, options = {}, token) =>
+  apiRequest(`/admin${path}`, { ...options, demoToken: token });
+
 /* Storefront promotions and banners (public) */
 export const getStorefrontPromotions = () => apiRequest('/catalog/promotions');
 

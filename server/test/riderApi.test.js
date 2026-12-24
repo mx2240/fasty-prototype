@@ -41,6 +41,21 @@ async function createDelivery(customerToken) {
   };
   return orderNumber;
 }
+async function prepareDelivery(orderNumber, warehouseToken) {
+  const post = (path, body) => request(path, { method: 'POST', token: warehouseToken, body });
+  assert.equal((await post(`/warehouse/orders/${orderNumber}/claim`)).status, 200);
+  assert.equal((await post(`/warehouse/orders/${orderNumber}/pick/prd-plantain`, { quantity: 1 })).status, 200);
+  assert.equal((await post(`/warehouse/orders/${orderNumber}/finish-picking`)).status, 200);
+  assert.equal((await post(`/warehouse/orders/${orderNumber}/start-packing`)).status, 200);
+  const bagResult = await post(`/warehouse/orders/${orderNumber}/bags`);
+  assert.equal(bagResult.status, 201);
+  const bagId = bagResult.payload.data.warehouse.bags[0].bagId;
+  assert.equal((await post(`/warehouse/orders/${orderNumber}/bags/${bagId}/items`, { productId: 'prd-plantain', quantity: 1 })).status, 200);
+  assert.equal((await post(`/warehouse/orders/${orderNumber}/bags/${bagId}/pack`)).status, 200);
+  assert.equal((await post(`/warehouse/orders/${orderNumber}/ready`)).status, 200);
+  assert.equal((await post(`/warehouse/orders/${orderNumber}/handover`)).status, 200);
+  return bagId;
+}
 before(async () => {
   server = createApp().listen(0, '127.0.0.1');
   await new Promise((resolve) => server.once('listening', resolve));
@@ -85,5 +100,76 @@ describe('rider operations API', () => {
     assert.equal(issue.status, 200);
     const issues = await request('/admin/deliveries/issues', { token: admin });
     assert.ok(issues.payload.data.some((order) => order.orderNumber === orderNumber));
+  });
+
+  it('supports the real warehouse-to-admin-to-rider visibility workflow', async () => {
+    memoryStore.users.push({
+      id: 'usr-rider-b',
+      name: 'Kofi Rider B',
+      email: 'rider-b.demo@fasty.example',
+      role: 'rider',
+      isActive: true
+    }, {
+      id: 'usr-rider-inactive',
+      name: 'Inactive Rider',
+      email: 'inactive-rider.demo@fasty.example',
+      role: 'rider',
+      isActive: false
+    });
+    const customer = await login('customer.demo@fasty.example');
+    const warehouse = await login('warehouse.demo@fasty.example');
+    const admin = await login('admin.demo@fasty.example');
+    const riderA = await login('rider.demo@fasty.example');
+    const riderB = await login('rider-b.demo@fasty.example');
+    const orderNumber = await createDelivery(customer);
+    const unreadyOrder = memoryStore.orders.find((order) => order.orderNumber === orderNumber);
+    unreadyOrder.status = 'placed';
+    unreadyOrder.warehouse = { stage: 'new', claimedBy: '', bags: [] };
+
+    assert.equal((await request(`/admin/deliveries/${orderNumber}/assign`, {
+      method: 'POST',
+      token: admin,
+      body: { riderId: 'usr-rider' }
+    })).status, 400);
+    assert.equal((await request(`/admin/deliveries/${orderNumber}/assign`, {
+      method: 'POST',
+      token: customer,
+      body: { riderId: 'usr-rider' }
+    })).status, 403);
+
+    const bagId = await prepareDelivery(orderNumber, warehouse);
+    const adminList = await request('/admin/deliveries', { token: admin });
+    assert.equal(adminList.status, 200);
+    const listed = adminList.payload.data.find((order) => order.orderNumber === orderNumber);
+    assert.equal(listed.warehouse.stage, 'ready_dispatch');
+    assert.ok(listed.warehouse.handedOverAt);
+
+    assert.equal((await request(`/admin/deliveries/${orderNumber}/assign`, {
+      method: 'POST',
+      token: admin,
+      body: { riderId: 'usr-rider-inactive' }
+    })).status, 400);
+    assert.equal((await request(`/admin/deliveries/${orderNumber}/assign`, {
+      method: 'POST',
+      token: admin,
+      body: { riderId: 'usr-rider' }
+    })).status, 200);
+    assert.equal((await request(`/admin/deliveries/${orderNumber}/assign`, {
+      method: 'POST',
+      token: admin,
+      body: { riderId: 'usr-rider' }
+    })).status, 409);
+
+    const riderAList = await request('/rider/deliveries?status=assigned', { token: riderA });
+    assert.ok(riderAList.payload.data.some((order) => order.orderNumber === orderNumber));
+    assert.equal(riderAList.payload.data.find((order) => order.orderNumber === orderNumber).rider.deliveryPin, undefined);
+    const riderBList = await request('/rider/deliveries', { token: riderB });
+    assert.equal(riderBList.payload.data.some((order) => order.orderNumber === orderNumber), false);
+
+    assert.equal((await request(`/rider/deliveries/${orderNumber}/collect`, {
+      method: 'POST',
+      token: riderA,
+      body: { bagIds: [bagId] }
+    })).status, 200);
   });
 });
