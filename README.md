@@ -178,12 +178,11 @@ unauthorized API access.
 
 The intended hosting split is:
 
-1. **Frontend:** deploy `client/` to Vercel with `npm run build` (the included
-   `client/vercel.json` rewrites SPA routes to `index.html`).
-2. **API:** deploy `server/` to a Node.js host that supports a long-running Express process,
-   using `npm start` from `server/`.
-3. **Database:** use a dedicated MongoDB Atlas database for demonstration data only. Set
-   `DB_MODE=mongodb` and a private `MONGODB_URI` on the API host.
+1. **Vercel services:** the root `vercel.json` defines a public Vite `client` service and an
+   Express-compatible `server` service. `/` routes to the client and `/api/*` routes to the API.
+   The server service uses `server/api/index.js` as its Vercel Function entrypoint.
+2. **Database:** use a dedicated MongoDB Atlas database for demonstration data only. Set
+   `DB_MODE=mongodb` and a private `MONGODB_URI` on the server service.
 
 See [`DEPLOYMENT_CHECKLIST.md`](./DEPLOYMENT_CHECKLIST.md) for provider-neutral setup, smoke tests
 and stop conditions. No provider accounts or services are created automatically.

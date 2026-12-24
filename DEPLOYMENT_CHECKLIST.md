@@ -15,9 +15,9 @@ does not create hosting accounts, databases or paid services.
 - Record the reset procedure for the selected host. For a clean demo reset, use a separate staging
   database or a reviewed database reset operation; do not expose a public reset endpoint.
 
-## 2. Node.js API host
+## 2. Vercel server service
 
-Set these values in the provider's private environment configuration:
+Set these values in the Vercel server service's private environment configuration:
 
 ```text
 NODE_ENV=production
@@ -30,18 +30,17 @@ DEMO_AUTH_ENABLED=false
 SESSION_TTL_MS=28800000
 API_RATE_LIMIT_WINDOW_MS=60000
 API_RATE_LIMIT_MAX=600
-AUTH_RATE_LIMIT_MAX=20
+AUTH_RATE_LIMIT_MAX=100
 ```
 
-Use `npm start` from `server/`. Confirm:
+The root `vercel.json` uses `server/api/index.js` as the function entrypoint. Confirm:
 
 - `GET /api/v1/health` returns `status: ok` and `databaseMode: mongodb`.
 - CORS accepts the exact Vercel origin and rejects unrelated origins.
-- The host provides HTTPS and a health-check path.
+- Vercel provides HTTPS; the API health path is `/api/v1/health`.
 - Logs do not include MongoDB credentials or access keys.
 
-For a controlled walkthrough that needs the built-in fictional profile selector, use a private
-staging access gateway and set:
+For a controlled walkthrough that needs the built-in fictional profile selector, set:
 
 ```text
 DEMO_AUTH_ENABLED=true
@@ -52,15 +51,15 @@ The frontend prompts the operator for the access key and sends it only to the ba
 endpoint. Do not put this value in `VITE_*` variables. For a broader public staging audience, keep
 `DEMO_AUTH_ENABLED=false` and use a real identity provider or an allowlisted operator gateway.
 
-## 3. Vercel frontend
+## 3. Vercel client service
 
-- Import the repository and set the Vercel root directory to `client/`.
+- Use the root `vercel.json` `client` service.
 - Build command: `npm run build`.
 - Output directory: `dist`.
 - Set `VITE_API_BASE_URL=https://<your-api-domain>/api/v1`.
 - Do not set MongoDB credentials, demo access keys or backend secrets in Vercel.
-- Keep the included `client/vercel.json` so `/demo`, `/shop`, `/admin/*`, `/warehouse/*` and
-  `/rider/*` refresh through the SPA entry point.
+- The root catch-all rewrite keeps `/demo`, `/shop`, `/admin/*`, `/warehouse/*` and `/rider/*`
+  refreshing through the SPA entry point.
 - Verify local product and hero assets load from `/images/...`.
 
 ## 4. Post-deployment smoke test
