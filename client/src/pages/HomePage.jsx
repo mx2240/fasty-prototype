@@ -27,9 +27,9 @@ import { useApi } from '../hooks/useApi.js';
 import { formatGhs } from '../utils/cartMath.js';
 
 const MODULES = [
-  { title: 'Admin Dashboard', icon: LayoutDashboard, summary: 'Catalogue, theme, orders and business overview.' },
-  { title: 'Warehouse Dashboard', icon: Warehouse, summary: 'Pick, pack and hand off demo orders.' },
-  { title: 'Rider Dashboard', icon: Bike, summary: 'Assignments and delivery status updates.' }
+  { title: 'Admin Dashboard', icon: LayoutDashboard, summary: 'Catalogue, theme, orders and business overview.', to: '/admin' },
+  { title: 'Warehouse Dashboard', icon: Warehouse, summary: 'Pick, pack and hand off demo orders.', to: '/warehouse' },
+  { title: 'Rider Dashboard', icon: Bike, summary: 'Assignments and delivery status updates.', to: '/rider' }
 ];
 
 function byIds(products, ids) {
@@ -331,21 +331,21 @@ export function HomePage() {
       {/* Roadmap */}
       <section id="roadmap" className="scroll-mt-28">
         <SectionHeading
-          eyebrow="Later stages"
-          title="Modules planned next"
-          description="The customer storefront is live in this prototype. These dashboards belong to later development stages."
+          eyebrow="Demo workspaces"
+          title="See FASTY from every angle"
+          description="Switch to a fictional demo profile to explore the operating workflow behind each customer order."
         />
         <div className="mt-6 grid gap-4 md:grid-cols-3">
-          {MODULES.map(({ title, icon: Icon, summary }) => (
-            <Card key={title} className="flex flex-col p-5">
+          {MODULES.map(({ title, icon: Icon, summary, to }) => (
+            <Card key={title} className="group flex flex-col p-5 transition-all hover:-translate-y-0.5 hover:border-brand/50 hover:shadow-card">
               <span className="flex h-11 w-11 items-center justify-center rounded-xl bg-brand-soft text-brand">
                 <Icon className="h-5 w-5" aria-hidden="true" />
               </span>
               <h3 className="mt-4 text-sm font-bold text-ink">{title}</h3>
               <p className="mt-1.5 flex-1 text-xs leading-relaxed text-ink-muted">{summary}</p>
-              <span className="mt-4 text-[11px] font-bold uppercase tracking-wider text-brand">
-                Planned →
-              </span>
+              <Link to={to} className="mt-4 text-[11px] font-bold uppercase tracking-wider text-brand hover:text-brand-dark">
+                Open workspace →
+              </Link>
             </Card>
           ))}
         </div>
@@ -377,12 +377,24 @@ function renderStorefrontOffers(promotions, banners) {
         </Card>
       ))}
       {bannerList.map((banner) => (
-        <Card key={banner.id} className="p-6">
-          <h3 className="text-lg font-extrabold text-ink">{banner.title}</h3>
-          <p className="mt-1 text-sm text-ink-muted">{banner.description || 'No description.'}</p>
-          {banner.destination && (
-            <p className="mt-2 text-xs text-ink-muted">Destination: {banner.destination}</p>
-          )}
+        <Card key={banner.id} className="relative overflow-hidden bg-brand-soft p-6">
+          <img
+            src={STOREFRONT_IMAGE_ASSETS.market}
+            alt=""
+            loading="lazy"
+            decoding="async"
+            className="absolute inset-0 h-full w-full object-cover opacity-15"
+          />
+          <div className="relative">
+            <Badge tone="brand">Sample banner</Badge>
+            <h3 className="mt-3 text-lg font-extrabold text-ink">{banner.title}</h3>
+            <p className="mt-1 text-sm text-ink-muted">{banner.description || 'No description.'}</p>
+            {banner.destination && (
+              <Link to={banner.destination} className="mt-4 inline-flex text-xs font-bold text-brand-dark hover:text-brand">
+                Explore this sample offer <ArrowRight className="ml-1 h-3.5 w-3.5" aria-hidden="true" />
+              </Link>
+            )}
+          </div>
         </Card>
       ))}
     </div>

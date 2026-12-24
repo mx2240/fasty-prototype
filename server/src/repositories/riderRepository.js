@@ -4,6 +4,7 @@ import { Order } from '../models/Order.js';
 import { memoryStore } from './memoryStore.js';
 import { userRepository } from './userRepository.js';
 import { warehouseRepository } from './warehouseRepository.js';
+import { inventoryRepository } from './inventoryRepository.js';
 import { badRequest, conflict, forbidden, notFound } from '../utils/ApiError.js';
 
 const normalize = (doc) => {
@@ -124,11 +125,15 @@ export const riderRepository = {
       throw badRequest('Delivery must be collected before confirmation');
     }
     if (order.rider.deliveryPin !== submittedPin) throw badRequest('The simulated delivery PIN is incorrect');
+    if (!order.inventoryCommittedAt && order.inventoryReservedAt) {
+      await inventoryRepository.commit(order.items);
+    }
     const updated = await this.save(orderNumber, {
       status: 'delivered',
       'rider.status': 'delivered',
       'rider.deliveredAt': new Date(),
-      'rider.deliveryPinUsedAt': new Date()
+      'rider.deliveryPinUsedAt': new Date(),
+      inventoryCommittedAt: new Date()
     });
     await warehouseRepository.activity({
       orderNumber,

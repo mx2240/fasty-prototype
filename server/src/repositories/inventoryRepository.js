@@ -71,6 +71,45 @@ export const inventoryRepository = {
   },
 
   /**
+   * Converts a reservation into fulfilled stock. Picked quantities reduce stock;
+   * any reserved quantity that was not picked is released without reducing stock.
+   */
+  async commit(items = []) {
+    for (const item of items) {
+      const reservedQuantity = Number(item.quantity);
+      const fulfilledQuantity = Math.max(0, Math.min(
+        reservedQuantity,
+        Number(item.pickedQuantity || 0)
+      ));
+      if (!Number.isInteger(reservedQuantity) || reservedQuantity < 1) continue;
+      if (!Number.isInteger(fulfilledQuantity)) throw badRequest('Invalid fulfilled inventory quantity');
+
+      if (env.dbMode === 'mongodb') {
+        const product = await Product.findOneAndUpdate(
+          {
+            $or: [{ _id: item.productId }, { slug: item.productId }],
+            reserved: { $gte: reservedQuantity },
+            stock: { $gte: fulfilledQuantity }
+          },
+          { $inc: { stock: -fulfilledQuantity, reserved: -reservedQuantity } },
+          { new: true, runValidators: true }
+        );
+        if (!product) throw badRequest(`Unable to commit inventory for ${item.name || item.productId}`);
+      } else {
+        const product = findProductRecord(item.productId);
+        if (!product) throw notFound('Product not found');
+        const reserved = toNumber(product.reserved, 0);
+        const stock = toNumber(product.stock, 0);
+        if (reserved < reservedQuantity || stock < fulfilledQuantity) {
+          throw badRequest(`Unable to commit inventory for ${item.name || item.productId}`);
+        }
+        product.stock = stock - fulfilledQuantity;
+        product.reserved = reserved - reservedQuantity;
+      }
+    }
+  },
+
+  /**
    * All products with availability view, optionally filtered by search (name/{category}).
    */
   async list({ search } = {}) {

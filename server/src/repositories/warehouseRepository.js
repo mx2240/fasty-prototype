@@ -2,6 +2,7 @@ import { env } from '../config/env.js';
 import { Order } from '../models/Order.js';
 import { WarehouseActivity } from '../models/WarehouseActivity.js';
 import { memoryStore } from './memoryStore.js';
+import { inventoryRepository } from './inventoryRepository.js';
 import { badRequest, conflict, notFound } from '../utils/ApiError.js';
 
 const now = () => new Date().toISOString();
@@ -278,11 +279,15 @@ export const warehouseRepository = {
     rejectCancelled(order);
     if (order.warehouse.stage !== 'ready_pickup') throw badRequest('Order is not ready for customer pickup');
     if (!verification.trim()) throw badRequest('Pickup verification is required');
+    if (!order.inventoryCommittedAt && order.inventoryReservedAt) {
+      await inventoryRepository.commit(order.items);
+    }
     const updated = await this.save(orderNumber, {
       'warehouse.stage': 'collected',
       'warehouse.pickupVerifiedBy': user.id,
       'warehouse.pickupVerifiedAt': new Date(),
-      status: 'delivered'
+      status: 'delivered',
+      inventoryCommittedAt: new Date()
     });
     await this.activity({ orderNumber, type: 'pickup_completed', message: `${user.name} completed simulated customer pickup`, user });
     return updated;
@@ -294,7 +299,7 @@ export const warehouseRepository = {
     rejectCancelled(order);
     if (order.warehouse.stage !== 'ready_dispatch') throw badRequest('Order is not ready for dispatch handover');
     const updated = await this.save(orderNumber, { 'warehouse.handedOverAt': new Date() });
-    await this.activity({ orderNumber, type: 'dispatch_handover', message: `${user.name} recorded dispatch handover; rider assignment is not implemented`, user });
+     await this.activity({ orderNumber, type: 'dispatch_handover', message: `${user.name} recorded dispatch handover for admin rider assignment`, user });
     return updated;
   }
 };

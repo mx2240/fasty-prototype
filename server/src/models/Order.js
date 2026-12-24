@@ -55,10 +55,11 @@ const orderSchema = new mongoose.Schema(
       simulated: { type: Boolean, default: true }
     },
     notes: { type: String, default: '' },
-    isPrototype: { type: Boolean, default: true }
+     isPrototype: { type: Boolean, default: true }
     ,
     inventoryReservedAt: Date,
     inventoryReleasedAt: Date,
+    inventoryCommittedAt: Date,
     cancellation: {
       status: { type: String, enum: ['', 'pending', 'approved', 'rejected'], default: '' },
       reason: { type: String, default: '' },

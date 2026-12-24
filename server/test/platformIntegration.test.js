@@ -1,0 +1,177 @@
+import assert from 'node:assert/strict';
+import { after, before, beforeEach, describe, it } from 'node:test';
+import { createApp } from '../src/app.js';
+import { memoryStore } from '../src/repositories/memoryStore.js';
+
+let server;
+let baseUrl;
+
+async function request(path, { method = 'GET', body, token } = {}) {
+  const headers = { Accept: 'application/json' };
+  if (body !== undefined) headers['Content-Type'] = 'application/json';
+  if (token) headers['x-demo-token'] = token;
+  const response = await fetch(`${baseUrl}/api/v1${path}`, {
+    method,
+    headers,
+    body: body === undefined ? undefined : JSON.stringify(body)
+  });
+  return { status: response.status, payload: await response.json() };
+}
+
+async function login(email) {
+  const result = await request('/auth/demo-login', { method: 'POST', body: { email } });
+  assert.equal(result.status, 200);
+  return result.payload.data.demoToken;
+}
+
+async function createOrder(token, fulfilmentMethod = 'delivery') {
+  const result = await request('/orders', {
+    method: 'POST',
+    token,
+    body: {
+      customerName: 'Platform QA Customer',
+      customerPhone: '000-000-0000',
+      fulfilmentMethod,
+      deliveryArea: fulfilmentMethod === 'delivery' ? 'Adum, Kumasi' : '',
+      deliveryAddress: fulfilmentMethod === 'delivery' ? 'Platform QA Street' : '',
+      paymentMethod: 'momo_mtn_simulated',
+      items: [{ productId: 'prd-plantain', quantity: 1 }],
+      demoToken: token
+    }
+  });
+  assert.equal(result.status, 201);
+  return result.payload.data;
+}
+
+async function prepare(orderNumber, warehouseToken, finalAction, finalBody) {
+  const post = (path, body) => request(path, { method: 'POST', token: warehouseToken, body });
+  assert.equal((await post(`/warehouse/orders/${orderNumber}/claim`)).status, 200);
+  assert.equal((await post(`/warehouse/orders/${orderNumber}/pick/prd-plantain`, { quantity: 1 })).status, 200);
+  assert.equal((await post(`/warehouse/orders/${orderNumber}/finish-picking`)).status, 200);
+  assert.equal((await post(`/warehouse/orders/${orderNumber}/start-packing`)).status, 200);
+  const bagResult = await post(`/warehouse/orders/${orderNumber}/bags`);
+  assert.equal(bagResult.status, 201);
+  const bagId = bagResult.payload.data.warehouse.bags[0].bagId;
+  assert.equal((await post(`/warehouse/orders/${orderNumber}/bags/${bagId}/items`, {
+    productId: 'prd-plantain',
+    quantity: 1
+  })).status, 200);
+  assert.equal((await post(`/warehouse/orders/${orderNumber}/bags/${bagId}/pack`)).status, 200);
+  assert.equal((await post(`/warehouse/orders/${orderNumber}/ready`)).status, 200);
+  assert.equal((await post(`/warehouse/orders/${orderNumber}/${finalAction}`, finalBody)).status, 200);
+  return bagId;
+}
+
+before(async () => {
+  server = createApp().listen(0, '127.0.0.1');
+  await new Promise((resolve) => server.once('listening', resolve));
+  baseUrl = `http://127.0.0.1:${server.address().port}`;
+});
+
+after(() => new Promise((resolve) => server.close(resolve)));
+beforeEach(() => memoryStore.reset());
+
+describe('platform integration workflows', () => {
+  it('completes delivery through real warehouse handover and rider verification', async () => {
+    const customer = await login('customer.demo@fasty.example');
+    const warehouse = await login('warehouse.demo@fasty.example');
+    const admin = await login('admin.demo@fasty.example');
+    const rider = await login('rider.demo@fasty.example');
+    const order = await createOrder(customer);
+    const initialProduct = memoryStore.products.find((product) => product.id === 'prd-plantain');
+    const initialStock = initialProduct.stock;
+
+    const bagId = await prepare(order.orderNumber, warehouse, 'handover');
+    const eligible = await request('/admin/deliveries', { token: admin });
+    assert.ok(eligible.payload.data.some((item) => item.orderNumber === order.orderNumber));
+
+    const assigned = await request(`/admin/deliveries/${order.orderNumber}/assign`, {
+      method: 'POST',
+      token: admin,
+      body: { riderId: 'usr-rider' }
+    });
+    assert.equal(assigned.status, 200);
+
+    const riderQueue = await request('/rider/deliveries?status=assigned', { token: rider });
+    assert.ok(riderQueue.payload.data.some((item) => item.orderNumber === order.orderNumber));
+    assert.equal(riderQueue.payload.data.find((item) => item.orderNumber === order.orderNumber).rider.deliveryPin, undefined);
+
+    const collected = await request(`/rider/deliveries/${order.orderNumber}/collect`, {
+      method: 'POST',
+      token: rider,
+      body: { bagIds: [bagId] }
+    });
+    assert.equal(collected.status, 200);
+    assert.equal(collected.payload.data.status, 'out_for_delivery');
+
+    const publicOrder = await request(`/orders/${order.orderNumber}`);
+    const delivered = await request(`/rider/deliveries/${order.orderNumber}/deliver`, {
+      method: 'POST',
+      token: rider,
+      body: { pin: publicOrder.payload.data.rider.deliveryPin }
+    });
+    assert.equal(delivered.status, 200);
+    assert.equal(delivered.payload.data.status, 'delivered');
+    assert.equal(delivered.payload.data.inventoryCommittedAt !== undefined, true);
+    assert.equal(memoryStore.products.find((product) => product.id === 'prd-plantain').stock, initialStock - 1);
+    assert.equal(memoryStore.products.find((product) => product.id === 'prd-plantain').reserved, 0);
+
+    const activity = await request(`/warehouse/activity?orderNumber=${order.orderNumber}`, { token: warehouse });
+    assert.ok(activity.payload.data.some((event) => event.type === 'dispatch_handover'));
+    assert.ok(activity.payload.data.some((event) => event.type === 'rider_collected'));
+    assert.ok(activity.payload.data.some((event) => event.type === 'delivery_completed'));
+  });
+
+  it('completes pickup without rider assignment and commits inventory', async () => {
+    const customer = await login('customer.demo@fasty.example');
+    const warehouse = await login('warehouse.demo@fasty.example');
+    const order = await createOrder(customer, 'pickup');
+    const initialStock = memoryStore.products.find((product) => product.id === 'prd-plantain').stock;
+
+    await prepare(order.orderNumber, warehouse, 'pickup', { verification: 'CUSTOMER-SAMPLE-PICKUP' });
+    const riderQueue = await request('/rider/overview', { token: await login('rider.demo@fasty.example') });
+    assert.equal(riderQueue.status, 200);
+    assert.equal(riderQueue.payload.data.assigned.some((item) => item.orderNumber === order.orderNumber), false);
+
+    const fetched = await request(`/warehouse/orders/${order.orderNumber}`, { token: warehouse });
+    assert.equal(fetched.status, 200);
+    assert.equal(fetched.payload.data.status, 'delivered');
+    assert.equal(fetched.payload.data.warehouse.stage, 'collected');
+    assert.equal(memoryStore.products.find((product) => product.id === 'prd-plantain').stock, initialStock - 1);
+    assert.equal(memoryStore.products.find((product) => product.id === 'prd-plantain').reserved, 0);
+  });
+
+  it('keeps processing active while a cancellation request awaits review', async () => {
+    const customer = await login('customer.demo@fasty.example');
+    const warehouse = await login('warehouse.demo@fasty.example');
+    const admin = await login('admin.demo@fasty.example');
+    const order = await createOrder(customer);
+
+    assert.equal((await request(`/warehouse/orders/${order.orderNumber}/claim`, {
+      method: 'POST',
+      token: warehouse
+    })).status, 200);
+    const pending = await request(`/orders/${order.orderNumber}/cancel`, {
+      method: 'POST',
+      token: customer,
+      body: { reason: 'changed_mind' }
+    });
+    assert.equal(pending.status, 200);
+    assert.equal(pending.payload.data.cancellation.status, 'pending');
+
+    assert.equal((await request(`/warehouse/orders/${order.orderNumber}/pick/prd-plantain`, {
+      method: 'POST',
+      token: warehouse,
+      body: { quantity: 1 }
+    })).status, 200);
+    const rejected = await request(`/admin/orders/${order.orderNumber}/cancellation`, {
+      method: 'POST',
+      token: admin,
+      body: { decision: 'reject', note: 'Processing continued.' }
+    });
+    assert.equal(rejected.status, 200);
+    assert.equal(rejected.payload.data.status, 'placed');
+    assert.equal(rejected.payload.data.cancellation.status, 'rejected');
+    assert.equal(memoryStore.products.find((product) => product.id === 'prd-plantain').reserved, 1);
+  });
+});

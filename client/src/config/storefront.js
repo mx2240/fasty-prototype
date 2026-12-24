@@ -75,13 +75,13 @@ export const ORDER_STATUS_LABELS = {
   cancelled: 'Cancelled'
 };
 
-/** Ordered workflow stages reserved for future admin, warehouse and rider updates. */
+/** Ordered workflow stages shared by customer tracking and the operational dashboards. */
 export const ORDER_STAGES = [
   { id: 'placed', title: 'Order placed', detail: 'Demo order created and stored in the prototype API.' },
-  { id: 'confirmed', title: 'Confirmed', detail: 'Will update when the admin dashboard is available.' },
-  { id: 'packing', title: 'Packing', detail: 'Will update when the warehouse dashboard is available.' },
-  { id: 'out_for_delivery', title: 'Out for delivery', detail: 'Will update when rider assignment is available.' },
-  { id: 'delivered', title: 'Delivered', detail: 'Will update when delivery completion is available.' }
+  { id: 'confirmed', title: 'Confirmed', detail: 'Order accepted for fulfilment in the demo workspace.' },
+  { id: 'packing', title: 'Packing', detail: 'Warehouse staff are picking and packing the basket.' },
+  { id: 'out_for_delivery', title: 'Out for delivery', detail: 'A demo rider has collected the verified bags.' },
+  { id: 'delivered', title: 'Delivered', detail: 'Delivery or simulated customer pickup is complete.' }
 ];
 
 export const STORAGE_KEYS = {

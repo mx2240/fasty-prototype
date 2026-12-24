@@ -126,9 +126,9 @@ export function OrderTrackingPage() {
 
       <Card className="p-6 sm:p-8">
         <SectionHeading
-          eyebrow="Workflow placeholder"
+          eyebrow="Live demo workflow"
           title="Delivery journey"
-          description="Shows the initial status recorded by the API. Future admin, warehouse and rider dashboards will update later stages."
+          description="This timeline reflects the shared order record as the demo team fulfils, dispatches and completes your order."
         />
 
         <ol className="mt-7 space-y-0">

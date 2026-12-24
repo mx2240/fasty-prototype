@@ -13,8 +13,8 @@ export const getHealth = asyncHandler(async (_req, res) => {
       simulatedPayments: true,
       sampleDataOnly: true,
       timestamp: new Date().toISOString(),
-      implementedModules: ['customer-storefront', 'admin-dashboard'],
-      plannedModules: ['warehouse-dashboard', 'rider-dashboard']
+       implementedModules: ['customer-storefront', 'admin-dashboard', 'warehouse-dashboard', 'rider-dashboard'],
+       plannedModules: []
     }
   });
 });
