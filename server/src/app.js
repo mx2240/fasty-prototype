@@ -6,15 +6,18 @@ import { env } from './config/env.js';
 import { apiPrefix, apiRouter } from './routes/index.js';
 import { apiNotFound } from './middleware/notFound.js';
 import { errorHandler } from './errors/errorHandler.js';
+import { rateLimit } from './middleware/rateLimit.js';
 
 export function createApp() {
   const app = express();
 
   app.use(helmet());
+  app.disable('x-powered-by');
   app.use(cors({ origin: env.clientOrigins, credentials: false }));
   app.use(express.json({ limit: '100kb' }));
   if (env.nodeEnv !== 'test') app.use(morgan('dev'));
 
+  app.use(apiPrefix, rateLimit());
   app.use(apiPrefix, apiRouter);
   app.use(apiPrefix, apiNotFound);
 

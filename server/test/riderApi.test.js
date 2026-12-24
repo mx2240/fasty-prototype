@@ -82,8 +82,8 @@ describe('rider operations API', () => {
     assert.equal((await request(`/rider/deliveries/${orderNumber}/collect`, { method: 'POST', token: rider, body: { bagIds: ['WRONG-BAG'] } })).status, 400);
     assert.equal((await request(`/rider/deliveries/${orderNumber}/collect`, { method: 'POST', token: rider, body: { bagIds: [`BAG-${orderNumber}-01`] } })).status, 200);
     assert.equal((await request(`/rider/deliveries/${orderNumber}/deliver`, { method: 'POST', token: rider, body: { pin: '000000' } })).status, 400);
-    const publicOrder = await request(`/orders/${orderNumber}`);
-    const pin = publicOrder.payload.data.rider.deliveryPin;
+    const adminDeliveries = await request('/admin/deliveries', { token: admin });
+    const pin = adminDeliveries.payload.data.find((item) => item.orderNumber === orderNumber).rider.deliveryPin;
     const delivered = await request(`/rider/deliveries/${orderNumber}/deliver`, { method: 'POST', token: rider, body: { pin } });
     assert.equal(delivered.status, 200);
     assert.equal(delivered.payload.data.status, 'delivered');

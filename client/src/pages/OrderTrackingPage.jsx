@@ -37,7 +37,7 @@ export function OrderTrackingPage() {
     const controller = new AbortController();
     setIsLoading(true);
     setError(null);
-    getOrder(orderNumber)
+    getOrder(orderNumber, demoToken)
       .then((payload) => {
         if (!controller.signal.aborted) setOrder(payload.data);
       })
@@ -48,7 +48,7 @@ export function OrderTrackingPage() {
         if (!controller.signal.aborted) setIsLoading(false);
       });
     return () => controller.abort();
-  }, [orderNumber]);
+  }, [orderNumber, demoToken]);
 
   if (isLoading) {
     return (

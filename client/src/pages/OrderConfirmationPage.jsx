@@ -9,9 +9,11 @@ import { Button } from '../components/ui/Button.jsx';
 import { Card } from '../components/ui/Card.jsx';
 import { Spinner } from '../components/ui/Spinner.jsx';
 import { formatGhs } from '../utils/cartMath.js';
+import { useTheme } from '../theme/ThemeProvider.jsx';
 
 export function OrderConfirmationPage() {
   const { orderNumber } = useParams();
+  const { demoToken } = useTheme();
   const [order, setOrder] = useState(null);
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState(null);
@@ -20,7 +22,7 @@ export function OrderConfirmationPage() {
     const controller = new AbortController();
     setIsLoading(true);
     setError(null);
-    getOrder(orderNumber)
+    getOrder(orderNumber, demoToken)
       .then((payload) => {
         if (!controller.signal.aborted) setOrder(payload.data);
       })
@@ -31,7 +33,7 @@ export function OrderConfirmationPage() {
         if (!controller.signal.aborted) setIsLoading(false);
       });
     return () => controller.abort();
-  }, [orderNumber]);
+  }, [orderNumber, demoToken]);
 
   if (isLoading) {
     return (

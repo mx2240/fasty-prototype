@@ -9,10 +9,11 @@ export class ApiClientError extends Error {
   }
 }
 
-export async function apiRequest(path, { method = 'GET', body, demoToken, signal } = {}) {
+export async function apiRequest(path, { method = 'GET', body, demoToken, demoAccessKey, signal } = {}) {
   const headers = { Accept: 'application/json' };
   if (body !== undefined) headers['Content-Type'] = 'application/json';
   if (demoToken) headers['x-demo-token'] = demoToken;
+  if (demoAccessKey) headers['x-demo-access-key'] = demoAccessKey;
 
   let response;
   try {

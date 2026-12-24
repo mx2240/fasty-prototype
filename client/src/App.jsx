@@ -2,6 +2,7 @@ import { useEffect } from 'react';
 import { Route, Routes, useLocation } from 'react-router-dom';
 import { AppShell } from './components/layout/AppShell.jsx';
 import { HomePage } from './pages/HomePage.jsx';
+import { LandingPage } from './pages/LandingPage.jsx';
 import { ShopPage } from './pages/ShopPage.jsx';
 import { ProductDetailPage } from './pages/ProductDetailPage.jsx';
 import { CartPage } from './pages/CartPage.jsx';
@@ -130,11 +131,15 @@ export default function App() {
     );
   }
 
+  if (pathname === '/') {
+    return <LandingPage />;
+  }
+
   return (
     <AppShell>
       <ScrollManager />
       <Routes>
-        <Route path="/" element={<HomePage />} />
+        <Route path="/demo" element={<HomePage />} />
         <Route path="/shop" element={<ShopPage />} />
         <Route path="/products/:id" element={<ProductDetailPage />} />
         <Route path="/cart" element={<CartPage />} />

@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { memoryStore } from './memoryStore.js';
+import { env } from '../config/env.js';
 
 /**
  * Demo-only session store. Tokens are random in-memory UUIDs with no secrets
@@ -13,7 +14,13 @@ export const sessionRepository = {
   },
 
   getUserId(token) {
-    return memoryStore.demoSessions.get(token)?.userId ?? null;
+    const session = memoryStore.demoSessions.get(token);
+    if (!session) return null;
+    if (Date.now() - new Date(session.createdAt).getTime() > env.sessionTtlMs) {
+      memoryStore.demoSessions.delete(token);
+      return null;
+    }
+    return session.userId ?? null;
   },
 
   revoke(token) {

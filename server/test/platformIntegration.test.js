@@ -104,11 +104,18 @@ describe('platform integration workflows', () => {
     assert.equal(collected.status, 200);
     assert.equal(collected.payload.data.status, 'out_for_delivery');
 
-    const publicOrder = await request(`/orders/${order.orderNumber}`);
+    const adminDeliveries = await request('/admin/deliveries', { token: admin });
+    const assignedRecord = adminDeliveries.payload.data.find((item) => item.orderNumber === order.orderNumber);
+    assert.ok(assignedRecord?.rider?.deliveryPin);
+    const unauthenticatedOrder = await request(`/orders/${order.orderNumber}`);
+    assert.equal(unauthenticatedOrder.status, 401);
+    const publicOrder = await request(`/orders/${order.orderNumber}`, { token: customer });
+    assert.equal(publicOrder.status, 200);
+    assert.equal(publicOrder.payload.data.rider?.deliveryPin, undefined);
     const delivered = await request(`/rider/deliveries/${order.orderNumber}/deliver`, {
       method: 'POST',
       token: rider,
-      body: { pin: publicOrder.payload.data.rider.deliveryPin }
+      body: { pin: assignedRecord.rider.deliveryPin }
     });
     assert.equal(delivered.status, 200);
     assert.equal(delivered.payload.data.status, 'delivered');

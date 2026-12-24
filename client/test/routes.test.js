@@ -13,6 +13,7 @@ const bundlePath = join(outDir, 'harness.mjs');
 
 const ROUTES = [
   '/',
+  '/demo',
   '/shop',
   '/shop?category=Fresh+Produce&search=tomato',
   '/products/ripe-plantain',
@@ -35,6 +36,13 @@ const ROUTES = [
   '/admin/users',
   '/admin/users/usr-admin',
   '/admin/settings',
+  '/admin/deliveries',
+  '/warehouse',
+  '/warehouse/incoming',
+  '/warehouse/inventory',
+  '/rider',
+  '/rider/deliveries',
+  '/rider/activity',
   '/does-not-exist'
 ];
 
@@ -98,8 +106,15 @@ describe('storefront route rendering', () => {
     }
   });
 
-  it('renders the storefront header, location selector and basket link on the homepage', () => {
+  it('renders the public landing page with the demo CTA', () => {
     const html = renderApp('/');
+    assert.ok(html.includes('Groceries that move at'));
+    assert.ok(html.includes('Explore the demo'));
+    assert.ok(html.includes('How FASTY works'));
+  });
+
+  it('renders the customer demonstration storefront separately', () => {
+    const html = renderApp('/demo');
     assert.ok(html.includes('Fresh groceries'));
     assert.ok(html.includes('Adum, Kumasi'));
     assert.ok(html.includes('Basket'));
@@ -114,7 +129,7 @@ describe('storefront route rendering', () => {
         { productId: 'prd-tomatoes', quantity: 1 }
       ])
     });
-    const html = renderApp('/');
+    const html = renderApp('/demo');
     assert.ok(html.includes('Shopping basket, 3 items'), 'Header basket badge should show 3 items');
     globalThis.window.localStorage = createMemoryStorage();
   });

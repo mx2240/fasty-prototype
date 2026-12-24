@@ -14,11 +14,16 @@ profiles. Restarting the server resets the in-memory orders, inventory reservati
 activity history. This keeps each presentation run predictable without permanently seeding stale
 orders into the storefront.
 
-Open `http://localhost:5173`.
+Open `http://localhost:5173/` for the public landing page. The customer demonstration starts at
+`http://localhost:5173/demo`; `/shop` opens the catalogue directly.
 
 ## Demo profiles
 
 Use the **Demo profile** selector in the storefront header. No password is used.
+
+For a hosted controlled staging environment, the backend may require a private demonstration access
+key before the selector can sign in. Enter that key only when prompted; it is never stored in the
+frontend source or a `VITE_*` environment variable.
 
 | Role | Fictional profile | Email |
 | --- | --- | --- |
@@ -59,7 +64,7 @@ Use the **Demo profile** selector in the storefront header. No password is used.
 2. Verify the bag reference and collect the order.
 3. Return to the customer tracking URL, or open the order reference from **Track order**, to show
    `Out for delivery`.
-4. Use the simulated delivery PIN shown by the customer order record to complete delivery.
+4. Use the simulated delivery PIN shown in the Admin delivery record to complete delivery.
 5. Return to tracking and show the final `Delivered` state.
 
 ### 5. Cancellation and issue review

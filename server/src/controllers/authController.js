@@ -4,6 +4,17 @@ import { sessionRepository } from '../repositories/sessionRepository.js';
 import { sendSuccess } from '../utils/ApiResponse.js';
 import { asyncHandler } from '../utils/asyncHandler.js';
 import { notFound, unauthorized } from '../utils/ApiError.js';
+import { env } from '../config/env.js';
+
+export const getDemoConfig = asyncHandler(async (_req, res) => {
+  sendSuccess(res, {
+    data: {
+      enabled: env.demoAuthEnabled,
+      requiresAccessKey: Boolean(env.demoAccessKey),
+      prototype: true
+    }
+  });
+});
 
 export const demoLoginSchema = z.object({
   body: z.object({

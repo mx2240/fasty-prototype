@@ -13,6 +13,8 @@ export function ThemeProvider({ children }) {
   const [demoUser, setDemoUser] = useState(null);
   const [demoToken, setDemoToken] = useState(() => sessionStorage.getItem(SESSION_KEY) || '');
   const [demoUsers, setDemoUsers] = useState([]);
+  const [demoAuthEnabled, setDemoAuthEnabled] = useState(true);
+  const [demoAccessRequired, setDemoAccessRequired] = useState(false);
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState(null);
 
@@ -44,14 +46,20 @@ export function ThemeProvider({ children }) {
       setIsLoading(true);
       setError(null);
       try {
-        const [themeResult, usersResult] = await Promise.all([
+        const [themeResult, demoConfig] = await Promise.all([
           endpoints.getTheme(),
-          endpoints.getDemoUsers()
+          endpoints.getDemoConfig()
         ]);
         if (cancelled) return;
 
         setActiveThemeId(themeResult.data.active.themeId);
         setPresets(themeResult.data.presets || Object.values(THEME_PRESETS));
+        setDemoAuthEnabled(demoConfig.data.enabled !== false);
+        setDemoAccessRequired(Boolean(demoConfig.data.requiresAccessKey));
+        const usersResult = demoConfig.data.enabled === false
+          ? { data: [] }
+          : await endpoints.getDemoUsers();
+        if (cancelled) return;
         setDemoUsers(usersResult.data || []);
         await refreshSession(demoToken);
       } catch (err) {
@@ -92,12 +100,17 @@ export function ThemeProvider({ children }) {
   );
 
   const loginAs = useCallback(async (email) => {
-    const result = await endpoints.demoLogin(email);
+    let accessKey = '';
+    if (demoAccessRequired) {
+      accessKey = window.prompt('Enter the controlled demonstration access key')?.trim() || '';
+      if (!accessKey) throw new Error('A demonstration access key is required.');
+    }
+    const result = await endpoints.demoLogin(email, accessKey);
     sessionStorage.setItem(SESSION_KEY, result.data.demoToken);
     setDemoToken(result.data.demoToken);
     setDemoUser(result.data.user);
     return result.data.user;
-  }, []);
+  }, [demoAccessRequired]);
 
   const logout = useCallback(async () => {
     if (demoToken) {
@@ -125,6 +138,8 @@ export function ThemeProvider({ children }) {
       demoToken,
       demoUser,
       demoUsers,
+      demoAuthEnabled,
+      demoAccessRequired,
       isLoading,
       error,
       previewTheme,
@@ -141,6 +156,8 @@ export function ThemeProvider({ children }) {
       demoToken,
       demoUser,
       demoUsers,
+      demoAuthEnabled,
+      demoAccessRequired,
       isLoading,
       error,
       previewTheme,

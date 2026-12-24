@@ -9,7 +9,7 @@ import { inventoryRepository } from '../repositories/inventoryRepository.js';
 import { warehouseRepository } from '../repositories/warehouseRepository.js';
 import { sendSuccess } from '../utils/ApiResponse.js';
 import { asyncHandler } from '../utils/asyncHandler.js';
-import { badRequest, conflict, forbidden, notFound } from '../utils/ApiError.js';
+import { badRequest, conflict, forbidden, notFound, unauthorized } from '../utils/ApiError.js';
 
 const roundMoney = (value) => Math.round((value + Number.EPSILON) * 100) / 100;
 
@@ -195,6 +195,18 @@ export const createOrder = asyncHandler(async (req, res) => {
 export const getOrder = asyncHandler(async (req, res) => {
   const order = await orderRepository.findByOrderNumber(req.validated.params.orderNumber);
   if (!order) throw notFound('Order reference not found');
+  if (order.customerId !== 'guest-prototype') {
+    if (!req.demoUser) throw unauthorized('Sign in with the customer demo profile to view this order');
+    if (req.demoUser.role === 'customer' && order.customerId !== req.demoUser.id) {
+      throw forbidden('You can only view your own orders');
+    }
+  }
+  // The public tracking reference is intentionally useful for the demo, but it
+  // must not expose the delivery verification PIN.
+  if (order.rider?.deliveryPin) {
+    order.rider = { ...order.rider };
+    delete order.rider.deliveryPin;
+  }
   sendSuccess(res, {
     data: order,
     meta: { simulated: true, prototype: true }

@@ -20,8 +20,8 @@ export const getCheckoutConfig = () => apiRequest('/orders/config');
 export const createOrder = (payload) =>
   apiRequest('/orders', { method: 'POST', body: payload });
 
-export const getOrder = (orderNumber) =>
-  apiRequest(`/orders/${encodeURIComponent(orderNumber)}`);
+export const getOrder = (orderNumber, token) =>
+  apiRequest(`/orders/${encodeURIComponent(orderNumber)}`, { demoToken: token });
 export const requestOrderCancellation = (orderNumber, body, token) =>
   apiRequest(`/orders/${encodeURIComponent(orderNumber)}/cancel`, {
     method: 'POST',
@@ -31,8 +31,10 @@ export const requestOrderCancellation = (orderNumber, body, token) =>
 
 export const getDemoUsers = () => apiRequest('/auth/demo-users');
 
-export const demoLogin = (email) =>
-  apiRequest('/auth/demo-login', { method: 'POST', body: { email } });
+export const getDemoConfig = () => apiRequest('/auth/demo-config');
+
+export const demoLogin = (email, accessKey) =>
+  apiRequest('/auth/demo-login', { method: 'POST', body: { email }, demoAccessKey: accessKey });
 
 export const getMe = (demoToken) => apiRequest('/auth/me', { demoToken });
 

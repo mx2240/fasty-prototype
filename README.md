@@ -1,10 +1,10 @@
 # FASTY Grocery Commerce & Delivery Prototype
 
 An interactive evaluation prototype for a grocery delivery business launching in **Kumasi, Ghana**.
-This repository now contains the **customer storefront and demo ordering journey** built on the
-working foundation: separated React/Vite frontend, Express/Mongoose API, reusable UI components,
-simulated demo roles, sample catalogue, centralized validation/errors, and a four-preset runtime
-theme system.
+This repository now contains a public FASTY presentation landing page, a separated customer
+storefront and demo ordering journey, and role-based operational workspaces built on the working
+foundation: React/Vite frontend, Express/Mongoose API, reusable UI components, simulated demo roles,
+sample catalogue, centralized validation/errors, and a four-preset runtime theme system.
 
 > **Prototype guardrails:** all customers, products, addresses, orders and sessions are fictional
 > sample data. Payments are simulated. No real credentials, payment keys, or customer information
@@ -41,17 +41,17 @@ theme system.
 │       ├── test/                # API integration tests (node:test)
 │       └── utils/               # ApiError, ApiResponse, asyncHandler
 └── client/
-    ├── .env.example
+   ├── .env.example
     ├── vite.config.js           # Dev proxy for /api + shared/ access
     ├── tailwind.config.js       # Brand tokens mapped to CSS variables
     ├── test/                    # Cart math + SSR route smoke tests (node:test)
-    └── src/
+   └── src/
         ├── api/                 # Fetch client + endpoint helpers
         ├── components/          # ui/, layout/, catalog/, orders/, theme/
         ├── config/              # Sample Kumasi areas & curated sections
         ├── context/             # CartContext (localStorage), ToastContext
         ├── hooks/useApi.js
-        ├── pages/               # Storefront, browse, cart, checkout, orders, account
+         ├── pages/               # Landing, storefront, browse, cart, checkout, orders, account
         ├── styles/themes.css    # Default first-paint CSS variables
         ├── theme/               # ThemeProvider, useTheme, themeUtils
         └── utils/               # cartMath, orderStorage
@@ -68,8 +68,9 @@ theme system.
 - **Validation & errors:** request schemas are validated with Zod in middleware; all errors flow to
   `server/src/errors/errorHandler.js` for consistent JSON responses.
 - **Simulated authorization:** demo profiles (Customer, Admin, Warehouse, Rider) are selected without
-  passwords. A random in-memory `demoToken` is sent as `x-demo-token` and checked with
-  `requireRole('admin')` for theme saves. This is **not** production authentication.
+  passwords in local development. A random in-memory `demoToken` is sent as `x-demo-token` and
+  checked by backend role middleware. Production defaults disable demo login; a controlled staging
+  key can gate it when explicitly enabled. This is **not** production authentication.
 - **Theme system:** `shared/themePresets.js` provides FASTY Pink (default), Fresh Green, Ocean Blue
   and Royal Purple. `ThemeProvider` applies RGB-channel CSS variables (`--brand-primary-rgb`, etc.)
   to `document.documentElement`, which Tailwind consumes via `rgb(var(--...) / <alpha-value>)` so
@@ -84,6 +85,8 @@ theme system.
   labelled demo delivery fee (`GHS 12.00`, pickup `GHS 0.00`), marks every payment as simulated and
   issues a unique `FST-YYYYMMDD-XXXXXX` reference. Orders persist through the existing memory or
   MongoDB repositories. The cart is cleared only after a successful order response.
+- **Public presentation layer:** `/` is a public landing page with no staff links in its primary
+  navigation. `/demo` opens the customer demonstration storefront; `/shop` opens the catalogue.
 
 ## Setup
 
@@ -121,7 +124,8 @@ npm run dev
 
 - Frontend: http://localhost:5173
 - API: http://localhost:4000/api/v1/health
-- Storefront: http://localhost:5173/ (shop `/shop`, basket `/cart`, checkout `/checkout`, tracking `/track`, profile `/account`)
+- Public landing: http://localhost:5173/
+- Customer demo: http://localhost:5173/demo (catalogue `/shop`, basket `/cart`, checkout `/checkout`, tracking `/track`)
 
 Or run them separately:
 
@@ -170,10 +174,65 @@ The role selector is a simulated profile switcher with no password. Backend role
 protect admin, warehouse and rider endpoints; switching the client selector does not grant
 unauthorized API access.
 
+## Controlled online demonstration architecture
+
+The intended hosting split is:
+
+1. **Frontend:** deploy `client/` to Vercel with `npm run build` (the included
+   `client/vercel.json` rewrites SPA routes to `index.html`).
+2. **API:** deploy `server/` to a Node.js host that supports a long-running Express process,
+   using `npm start` from `server/`.
+3. **Database:** use a dedicated MongoDB Atlas database for demonstration data only. Set
+   `DB_MODE=mongodb` and a private `MONGODB_URI` on the API host.
+
+See [`DEPLOYMENT_CHECKLIST.md`](./DEPLOYMENT_CHECKLIST.md) for provider-neutral setup, smoke tests
+and stop conditions. No provider accounts or services are created automatically.
+
+Required deployment variables:
+
+| App | Variable | Purpose |
+| --- | --- | --- |
+| Vercel client | `VITE_API_BASE_URL` | Public HTTPS API base, for example `https://demo-api.example/api/v1` |
+| API host | `DB_MODE` | `mongodb` for persistent demonstration storage |
+| API host | `MONGODB_URI` | Private Atlas connection string; never put this in Vite |
+| API host | `CLIENT_ORIGIN` | Exact deployed frontend origin for CORS |
+| API host | `HOST`, `PORT`, `NODE_ENV` | Runtime binding and environment label |
+| API host | `DEMO_AUTH_ENABLED` | `false` for public staging; `true` only behind controlled access |
+| API host | `DEMO_ACCESS_KEY` | Private server-only gate when built-in demo login is enabled |
+| API host | `SESSION_TTL_MS` | Demo session lifetime in milliseconds |
+| API host | `API_RATE_LIMIT_WINDOW_MS`, `API_RATE_LIMIT_MAX` | API request throttle |
+| API host | `AUTH_RATE_LIMIT_MAX` | Demo-login throttle |
+
+The Vite API URL is public configuration, not a secret. Do not place MongoDB URIs, tokens or
+credentials in any `VITE_*` variable. Use a separate Atlas database and fictional seed data for
+the demonstration environment; never reuse production data. Memory mode is suitable for local
+walkthroughs only and is not persistent across restarts.
+
+### Security assessment and deployment blockers
+
+- Local development keeps the convenient fictional profile selector. In production,
+  `DEMO_AUTH_ENABLED` defaults to false; enabling it requires a server-only `DEMO_ACCESS_KEY`.
+- Staff routes are protected by backend `requireRole` middleware. Frontend route protection is only
+  a UX layer and is not relied on for authorization.
+- Customer-owned order lookup requires a valid customer session and ownership. Guest prototype
+  orders remain reference-readable for the local checkout contract.
+- Public and customer order lookup excludes the rider delivery PIN. Operational admin responses
+  retain the PIN for the controlled workflow.
+- API and demo-login rate limiting, Helmet headers, exact-origin CORS and session expiry are now
+  enabled in the API.
+- There is still no production identity provider, persistent session store, CSRF strategy, audit
+  security hardening, secret rotation workflow or account recovery.
+- Before public internet access, use an external identity/access gateway for staff routes and
+  replace passwordless demo login with real authentication.
+
+These are deployment blockers for a real service, not blockers for a controlled fictional demo.
+No production services, credentials or paid resources are created by this repository.
+
 ## Customer demo journey
 
-1. **Browse** the pink/white "FASTY Pink" homepage (hero, categories, popular/fresh/special
-   offers/recommended sections, banners, footer) or `/shop` with category filters, name search and
+1. **Browse** the public landing page at `/`, then open the customer demonstration at `/demo`.
+   The demo storefront includes the pink/white "FASTY Pink" homepage (hero, categories, popular/fresh/special
+    offers/recommended sections, banners, footer) and `/shop` with category filters, name search and
    sorting. Open `/products/:slug` for description, unit, stock, price and quantity selection.
 2. **Basket** (`/cart`): quantity +/-, remove, subtotal, labelled demo delivery fee, total, empty
    state and localStorage persistence.
@@ -199,6 +258,7 @@ configured.
 | GET | `/api/v1/catalog/categories` | Distinct sample categories |
 | GET | `/api/v1/catalog/:id` | Product by id or slug |
 | GET | `/api/v1/auth/demo-users` | Fictional demo profiles |
+| GET | `/api/v1/auth/demo-config` | Whether controlled demo authentication is enabled |
 | POST | `/api/v1/auth/demo-login` | `{ "email": "admin.demo@fasty.example" }` → `demoToken` |
 | GET | `/api/v1/auth/me` | Requires `x-demo-token` |
 | POST | `/api/v1/auth/demo-logout` | Requires `x-demo-token` |
