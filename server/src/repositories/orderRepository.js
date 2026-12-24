@@ -54,7 +54,15 @@ export const orderRepository = {
     }
     const record = memoryStore.orders.find((o) => o.id === id || o.orderNumber === id);
     if (!record) throw notFound('Order not found');
-    Object.assign(record, patch);
-    return normalize(record);
+     for (const [key, value] of Object.entries(patch)) {
+       const parts = key.split('.');
+       let target = record;
+       parts.slice(0, -1).forEach((part) => {
+         target[part] = { ...(target[part] || {}) };
+         target = target[part];
+       });
+       target[parts.at(-1)] = value;
+     }
+     return normalize(record);
   }
 };

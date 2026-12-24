@@ -60,6 +60,7 @@ export const riderRepository = {
   async assign(orderNumber, riderId, actor) {
     const order = await this.get(orderNumber);
     if (!order) throw notFound('Order not found');
+    if (order.status === 'cancelled') throw badRequest('Cancelled orders cannot be assigned to a rider');
     if (order.fulfilmentMethod !== 'delivery') throw badRequest('Only delivery orders can be assigned to a rider');
     if (order.warehouse.stage !== 'ready_dispatch' || !order.warehouse.handedOverAt) {
       throw badRequest('Order must be ready and handed over by the warehouse first');
@@ -93,6 +94,7 @@ export const riderRepository = {
   async collect(orderNumber, riderId, bagIds, user) {
     const order = await this.get(orderNumber);
     if (!order) throw notFound('Order not found');
+    if (order.status === 'cancelled') throw badRequest('Cancelled orders cannot be collected');
     if (order.rider?.riderId !== riderId) throw forbidden('This delivery is not assigned to you');
     if (order.rider.status !== 'assigned') throw badRequest('This delivery cannot be collected in its current state');
     if (!order.warehouse.handedOverAt) throw badRequest('Warehouse handover has not been recorded');

@@ -44,6 +44,9 @@ export const updateAdminOrderStatus = asyncHandler(async (req, res) => {
   const { status } = req.validated.body;
   const order = await orderRepository.findByOrderNumber(orderNumber);
   if (!order) throw notFound('Order not found');
+  if (status === 'cancelled') {
+    throw badRequest('Use the cancellation request workflow to cancel an order');
+  }
   if (!isValidOrderStatusTransition(order.status, status)) {
     throw badRequest(`Invalid status transition from '${order.status}' to '${status}'`);
   }

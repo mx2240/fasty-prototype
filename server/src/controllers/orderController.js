@@ -5,9 +5,11 @@ import { catalogRepository } from '../repositories/catalogRepository.js';
 import { orderRepository } from '../repositories/orderRepository.js';
 import { sessionRepository } from '../repositories/sessionRepository.js';
 import { userRepository } from '../repositories/userRepository.js';
+import { inventoryRepository } from '../repositories/inventoryRepository.js';
+import { warehouseRepository } from '../repositories/warehouseRepository.js';
 import { sendSuccess } from '../utils/ApiResponse.js';
 import { asyncHandler } from '../utils/asyncHandler.js';
-import { badRequest, notFound } from '../utils/ApiError.js';
+import { badRequest, conflict, forbidden, notFound } from '../utils/ApiError.js';
 
 const roundMoney = (value) => Math.round((value + Number.EPSILON) * 100) / 100;
 
@@ -117,8 +119,8 @@ export const createOrder = asyncHandler(async (req, res) => {
     const product = await catalogRepository.findById(productId);
     if (!product) throw badRequest(`Product not found: ${productId}`);
     if (product.stock < 1) throw badRequest(`${product.name} is currently out of stock`);
-    if (quantity > product.stock) {
-      throw badRequest(`Only ${product.stock} of ${product.name} available in sample stock`);
+    if (quantity > Number(product.stock || 0) - Number(product.reserved || 0)) {
+      throw badRequest(`Only ${Math.max(0, Number(product.stock || 0) - Number(product.reserved || 0))} of ${product.name} available in sample stock`);
     }
     const unitPriceGhs = roundMoney(Number(product.priceGhs));
     resolvedItems.push({
@@ -150,7 +152,10 @@ export const createOrder = asyncHandler(async (req, res) => {
     orderNumber = generateOrderNumber();
   }
 
-  const order = await orderRepository.create({
+  const reservations = await inventoryRepository.reserve(resolvedItems);
+  let order;
+  try {
+    order = await orderRepository.create({
     orderNumber,
     customerId: demoUser?.id || 'guest-prototype',
     customerName: input.customerName,
@@ -170,8 +175,14 @@ export const createOrder = asyncHandler(async (req, res) => {
       simulated: true
     },
     notes: input.notes,
-    isPrototype: true
-  });
+      isPrototype: true,
+      inventoryReservedAt: new Date(),
+      cancellation: { status: '' }
+    });
+  } catch (error) {
+    await inventoryRepository.release(reservations);
+    throw error;
+  }
 
   sendSuccess(res, {
     message: 'Simulated demo order placed. No real payment was processed.',
@@ -188,4 +199,78 @@ export const getOrder = asyncHandler(async (req, res) => {
     data: order,
     meta: { simulated: true, prototype: true }
   });
+});
+
+export const cancelOrderSchema = z.object({
+  params: orderParamsSchema.shape.params,
+  body: z.object({
+    reason: z.enum([
+      'changed_mind',
+      'ordered_by_mistake',
+      'incorrect_address',
+      'wrong_products',
+      'delivery_too_long',
+      'other'
+    ]),
+    note: z.string().trim().max(300).optional().default('')
+  })
+});
+
+const directCancellationStatuses = new Set(['placed', 'confirmed']);
+const processingStages = new Set(['picking', 'picked', 'packing', 'packed', 'ready_dispatch', 'ready_pickup']);
+
+async function loadOwnedOrder(orderNumber, user) {
+  const order = await orderRepository.findByOrderNumber(orderNumber);
+  if (!order) throw notFound('Order reference not found');
+  if (order.customerId !== user.id) throw forbidden('You can only cancel your own orders');
+  return order;
+}
+
+async function finalizeCancellation(order, actor, input, decisionNote = '') {
+  if (!order.inventoryReleasedAt && order.inventoryReservedAt) {
+    await inventoryRepository.release(order.items);
+  }
+  const now = new Date();
+  return orderRepository.update(order.orderNumber, {
+    status: 'cancelled',
+    inventoryReleasedAt: order.inventoryReservedAt ? now : order.inventoryReleasedAt,
+    'cancellation.status': 'approved',
+    'cancellation.reason': input.reason || order.cancellation?.reason || '',
+    'cancellation.note': input.note ?? order.cancellation?.note ?? '',
+    'cancellation.decidedBy': actor.id,
+    'cancellation.decidedAt': now,
+    'cancellation.decisionNote': decisionNote
+  });
+}
+
+export const requestCancellation = asyncHandler(async (req, res) => {
+  const input = req.validated.body;
+  const order = await loadOwnedOrder(req.validated.params.orderNumber, req.demoUser);
+  if (order.status === 'cancelled' || order.cancellation?.status === 'approved') {
+    throw badRequest('This order is already cancelled');
+  }
+  if (order.status === 'delivered' || order.status === 'out_for_delivery' || order.rider?.riderId) {
+    throw badRequest('Cancellation is unavailable once the order is assigned to a rider or out for delivery. Please contact FASTY support.');
+  }
+  if (order.cancellation?.status === 'pending') throw conflict('A cancellation request is already pending review');
+
+  const now = new Date();
+  const warehouseStage = order.warehouse?.stage || 'new';
+  if (directCancellationStatuses.has(order.status) && warehouseStage === 'new' && !order.warehouse?.claimedBy) {
+    const updated = await finalizeCancellation({ ...order, cancellation: { ...order.cancellation, ...input } }, req.demoUser, input, 'Direct customer cancellation');
+    await warehouseRepository.activity({ orderNumber: order.orderNumber, type: 'cancellation_approved', message: `${req.demoUser.name} cancelled the order before warehouse processing`, user: req.demoUser });
+    return sendSuccess(res, { data: updated, message: 'Cancellation successful' });
+  }
+  if (!processingStages.has(warehouseStage)) {
+    throw badRequest('Cancellation is unavailable for this order at its current stage');
+  }
+  const updated = await orderRepository.update(order.orderNumber, {
+    'cancellation.status': 'pending',
+    'cancellation.reason': input.reason,
+    'cancellation.note': input.note,
+    'cancellation.requestedBy': req.demoUser.id,
+    'cancellation.requestedAt': now
+  });
+  await warehouseRepository.activity({ orderNumber: order.orderNumber, type: 'cancellation_requested', message: `${req.demoUser.name} requested cancellation: ${input.reason}${input.note ? ` — ${input.note}` : ''}`, user: req.demoUser });
+  return sendSuccess(res, { data: updated, message: 'Cancellation request submitted for admin review' });
 });

@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { ArrowLeft, CheckCircle2, Clock, XCircle } from 'lucide-react';
-import { getAdminOrder, updateOrderStatus } from '../../api/endpoints.js';
+import { getAdminOrder, updateOrderStatus, decideCancellation } from '../../api/endpoints.js';
 import { useApi } from '../../hooks/useApi.js';
 import { useTheme } from '../../theme/ThemeProvider.jsx';
 import { Alert } from '../../components/ui/Alert.jsx';
@@ -18,6 +18,8 @@ export function AdminOrderDetailPage() {
   const { demoToken } = useTheme();
   const orderResult = useApi(() => getAdminOrder(orderNumber, demoToken), [orderNumber, demoToken]);
   const [actionError, setActionError] = useState('');
+  const [cancellationNote, setCancellationNote] = useState('');
+  const [cancellationBusy, setCancellationBusy] = useState(false);
 
   if (orderResult.isLoading) {
     return (
@@ -55,6 +57,20 @@ export function AdminOrderDetailPage() {
     }
   };
 
+  const decideCancellationRequest = async (decision) => {
+    setActionError('');
+    setCancellationBusy(true);
+    try {
+      await decideCancellation(orderNumber, { decision, note: cancellationNote }, demoToken);
+      setCancellationNote('');
+      await orderResult.reload();
+    } catch (err) {
+      setActionError(err.message);
+    } finally {
+      setCancellationBusy(false);
+    }
+  };
+
   return (
     <div className="space-y-6">
       <Link to="/admin/orders" className="inline-flex items-center gap-1.5 text-xs font-bold text-ink-muted hover:text-brand-dark">
@@ -72,6 +88,38 @@ export function AdminOrderDetailPage() {
       </div>
 
       {actionError && <Alert tone="error" title="Status update failed">{actionError}</Alert>}
+
+      {order.cancellation?.status === 'pending' && (
+        <Card className="border-brand/30 bg-brand-soft p-6">
+          <SectionHeading
+            eyebrow="Customer cancellation request"
+            title="Pending admin review"
+            description={`Reason: ${String(order.cancellation.reason || 'other').replaceAll('_', ' ')} · Requested ${order.cancellation.requestedAt ? new Date(order.cancellation.requestedAt).toLocaleString() : 'time unavailable'}`}
+          />
+          <p className="mt-4 whitespace-pre-wrap break-words text-sm text-ink">
+            {order.cancellation.note || 'No additional explanation was supplied.'}
+          </p>
+          <label className="mt-4 block text-xs font-bold text-ink" htmlFor="cancellation-decision-note">
+            Decision note (optional)
+          </label>
+          <textarea
+            id="cancellation-decision-note"
+            value={cancellationNote}
+            onChange={(event) => setCancellationNote(event.target.value)}
+            maxLength={300}
+            className="mt-1.5 min-h-20 w-full rounded-xl border border-surface-border bg-surface-card p-3 text-sm"
+            placeholder="Explain the approval or rejection to the customer"
+          />
+          <div className="mt-4 flex flex-wrap gap-2">
+            <Button disabled={cancellationBusy} onClick={() => decideCancellationRequest('approve')}>
+              {cancellationBusy ? 'Saving…' : 'Approve cancellation'}
+            </Button>
+            <Button disabled={cancellationBusy} variant="outline" onClick={() => decideCancellationRequest('reject')}>
+              Reject request
+            </Button>
+          </div>
+        </Card>
+      )}
 
       <div className="grid gap-6 lg:grid-cols-2">
         <Card className="p-6">

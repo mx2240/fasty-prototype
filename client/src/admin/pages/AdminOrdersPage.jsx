@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { Search } from 'lucide-react';
-import { listAdminOrders } from '../../api/endpoints.js';
+import { listAdminOrders, listCancellationRequests } from '../../api/endpoints.js';
 import { useApi } from '../../hooks/useApi.js';
 import { useTheme } from '../../theme/ThemeProvider.jsx';
 import { Alert } from '../../components/ui/Alert.jsx';
@@ -21,6 +21,7 @@ export function AdminOrdersPage() {
     () => listAdminOrders({ status, search }, demoToken),
     [status, search, demoToken]
   );
+  const cancellationResult = useApi(() => listCancellationRequests(demoToken), [demoToken]);
 
   return (
     <div className="space-y-6">
@@ -30,6 +31,34 @@ export function AdminOrdersPage() {
           Demo orders with simulated payment fields.
         </p>
       </div>
+
+      {!cancellationResult.isLoading && !cancellationResult.error && (
+        <Card className="border-brand/30 bg-brand-soft p-5">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 className="text-lg font-extrabold">Cancellation requests</h2>
+              <p className="mt-1 text-sm text-ink-muted">Customer requests waiting for an admin decision.</p>
+            </div>
+            <Badge tone={cancellationResult.data?.length ? 'warning' : 'success'}>
+              {cancellationResult.data?.length || 0} pending
+            </Badge>
+          </div>
+          {cancellationResult.data?.length > 0 && (
+            <div className="mt-4 space-y-2">
+              {cancellationResult.data.map((order) => (
+                <Link
+                  key={order.orderNumber}
+                  to={`/admin/orders/${encodeURIComponent(order.orderNumber)}`}
+                  className="block rounded-xl border border-brand/20 bg-surface-card p-3 text-sm hover:border-brand"
+                >
+                  <span className="font-bold">{order.orderNumber}</span>
+                  <span className="ml-2 text-ink-muted">{order.customerName} · {String(order.cancellation.reason || 'other').replaceAll('_', ' ')}</span>
+                </Link>
+              ))}
+            </div>
+          )}
+        </Card>
+      )}
 
       <div className="flex flex-col gap-3 rounded-2xl border border-surface-border bg-surface-card p-4 shadow-soft sm:flex-row sm:items-center">
         <div className="relative">

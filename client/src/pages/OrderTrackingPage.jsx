@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { ArrowLeft, CheckCircle2, Clock, PackageSearch, ShieldAlert } from 'lucide-react';
-import { getOrder } from '../api/endpoints.js';
+import { getOrder, requestOrderCancellation } from '../api/endpoints.js';
 import { OrderDetails, OrderReference } from '../components/orders/OrderDetails.jsx';
 import { Alert } from '../components/ui/Alert.jsx';
 import { Badge } from '../components/ui/Badge.jsx';
@@ -10,12 +10,28 @@ import { Card } from '../components/ui/Card.jsx';
 import { SectionHeading } from '../components/ui/SectionHeading.jsx';
 import { Spinner } from '../components/ui/Spinner.jsx';
 import { ORDER_STAGES } from '../config/storefront.js';
+import { useTheme } from '../theme/ThemeProvider.jsx';
+
+const cancellationReasons = [
+  ['changed_mind', 'Changed my mind.'],
+  ['ordered_by_mistake', 'Ordered by mistake.'],
+  ['incorrect_address', 'Incorrect delivery address.'],
+  ['wrong_products', 'Ordered the wrong products.'],
+  ['delivery_too_long', 'Delivery is taking too long.'],
+  ['other', 'Other']
+];
 
 export function OrderTrackingPage() {
   const { orderNumber } = useParams();
+  const { demoToken, demoUser } = useTheme();
   const [order, setOrder] = useState(null);
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState(null);
+  const [showCancellation, setShowCancellation] = useState(false);
+  const [cancelReason, setCancelReason] = useState('changed_mind');
+  const [cancelNote, setCancelNote] = useState('');
+  const [cancelBusy, setCancelBusy] = useState(false);
+  const [cancelMessage, setCancelMessage] = useState('');
 
   useEffect(() => {
     const controller = new AbortController();
@@ -62,6 +78,36 @@ export function OrderTrackingPage() {
     0,
     ORDER_STAGES.findIndex((stage) => stage.id === order.status)
   );
+  const cancellationStatus = order.cancellation?.status || '';
+  const processingStages = ['picking', 'picked', 'packing', 'packed', 'ready_dispatch', 'ready_pickup'];
+  const directCancellation = ['placed', 'confirmed'].includes(order.status)
+    && order.warehouse?.stage === 'new'
+    && !order.warehouse?.claimedBy;
+  const requestCancellationEligible = processingStages.includes(order.warehouse?.stage)
+    && !order.rider?.riderId
+    && !['delivered', 'out_for_delivery', 'cancelled'].includes(order.status);
+  const cancellationUnavailable = order.status === 'out_for_delivery'
+    || order.status === 'delivered'
+    || order.status === 'cancelled'
+    || Boolean(order.rider?.riderId);
+  const submitCancellation = async () => {
+    setCancelBusy(true);
+    setCancelMessage('');
+    try {
+      const result = await requestOrderCancellation(orderNumber, {
+        reason: cancelReason,
+        note: cancelReason === 'other' ? cancelNote : cancelNote
+      }, demoToken);
+      setOrder(result.data);
+      setShowCancellation(false);
+      setCancelNote('');
+      setCancelMessage(result.message || 'Cancellation request submitted.');
+    } catch (err) {
+      setCancelMessage(err.message);
+    } finally {
+      setCancelBusy(false);
+    }
+  };
 
   return (
     <div className="mx-auto max-w-7xl space-y-8 px-4 py-8 sm:px-6 lg:px-8">
@@ -152,6 +198,61 @@ export function OrderTrackingPage() {
       )}
 
       <OrderDetails order={order} />
+
+      <Card className="border-surface-border p-6">
+        {order.status === 'cancelled' || cancellationStatus === 'approved' ? (
+          <>
+            <Badge tone="warning">Cancelled</Badge>
+            <p className="mt-2 text-sm text-ink-muted">This order has been cancelled. Simulated payments are not refunded automatically.</p>
+          </>
+        ) : cancellationStatus === 'pending' ? (
+          <>
+            <Badge tone="warning">Cancellation pending review</Badge>
+            <p className="mt-2 text-sm text-ink-muted">FASTY is reviewing your cancellation request. The order remains active until a decision is made.</p>
+          </>
+        ) : cancellationStatus === 'rejected' ? (
+          <>
+            <Badge tone="brand">Cancellation request rejected</Badge>
+            <p className="mt-2 text-sm text-ink-muted">{order.cancellation?.decisionNote || 'The order will continue through its current workflow.'}</p>
+          </>
+        ) : cancellationUnavailable ? (
+          <>
+            <Badge tone="neutral">Cancellation unavailable</Badge>
+            <p className="mt-2 text-sm text-ink-muted">This order is already out for delivery, assigned to a rider, delivered, or cancelled. Please contact FASTY support.</p>
+          </>
+        ) : (directCancellation || requestCancellationEligible) ? (
+          <>
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h2 className="text-lg font-extrabold">Need to cancel this order?</h2>
+                <p className="mt-1 text-sm text-ink-muted">{directCancellation ? 'Orders not yet in warehouse processing can be cancelled immediately.' : 'This order is being processed; your request will be reviewed by an admin.'}</p>
+              </div>
+              <Button variant="outline" onClick={() => { setCancelMessage(''); setShowCancellation(true); }}>
+                Request cancellation
+              </Button>
+            </div>
+            {showCancellation && (
+              <div className="mt-5 rounded-xl border border-brand/30 bg-brand-soft p-4">
+                <h3 className="font-extrabold">Confirm cancellation request</h3>
+                <p className="mt-1 text-sm text-ink-muted">You are requesting cancellation of this simulated order. Confirm a reason below.</p>
+                <label className="mt-4 block text-xs font-bold text-ink" htmlFor="cancel-reason">Reason</label>
+                <select id="cancel-reason" value={cancelReason} onChange={(event) => setCancelReason(event.target.value)} className="mt-1.5 h-11 w-full rounded-xl border border-surface-border bg-surface-card px-3 text-sm">
+                  {cancellationReasons.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+                </select>
+                {cancelReason === 'other' && <textarea value={cancelNote} onChange={(event) => setCancelNote(event.target.value)} maxLength={300} placeholder="Briefly explain the reason" className="mt-3 min-h-24 w-full rounded-xl border border-surface-border bg-surface-card p-3 text-sm" />}
+                <div className="mt-4 flex flex-wrap gap-2">
+                  <Button disabled={cancelBusy || (cancelReason === 'other' && !cancelNote.trim())} onClick={submitCancellation}>{cancelBusy ? 'Submitting…' : 'Confirm cancellation'}</Button>
+                  <Button variant="ghost" disabled={cancelBusy} onClick={() => setShowCancellation(false)}>Go back</Button>
+                </div>
+              </div>
+            )}
+            {cancelMessage && <Alert className="mt-4" tone={cancelMessage.toLowerCase().includes('successful') || cancelMessage.toLowerCase().includes('submitted') ? 'success' : 'error'} title="Cancellation">{cancelMessage}</Alert>}
+          </>
+        ) : (
+          <p className="text-sm text-ink-muted">Cancellation is not available at this workflow stage.</p>
+        )}
+        {!demoUser && (directCancellation || requestCancellationEligible) && <p className="mt-3 text-xs text-ink-muted">Select the Demo Customer profile before confirming a cancellation.</p>}
+      </Card>
 
       <div className="flex flex-wrap items-center gap-3">
         <Link to="/track">

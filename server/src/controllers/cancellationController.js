@@ -1,0 +1,65 @@
+import { inventoryRepository } from '../repositories/inventoryRepository.js';
+import { orderRepository } from '../repositories/orderRepository.js';
+import { warehouseRepository } from '../repositories/warehouseRepository.js';
+import { sendSuccess } from '../utils/ApiResponse.js';
+import { asyncHandler } from '../utils/asyncHandler.js';
+import { badRequest, notFound } from '../utils/ApiError.js';
+
+const finalize = async (order, actor, decisionNote = '') => {
+  if (!order.inventoryReleasedAt && order.inventoryReservedAt) {
+    await inventoryRepository.release(order.items);
+  }
+  const now = new Date();
+  const updated = await orderRepository.update(order.orderNumber, {
+    status: 'cancelled',
+    inventoryReleasedAt: order.inventoryReservedAt ? now : order.inventoryReleasedAt,
+    'cancellation.status': 'approved',
+    'cancellation.decidedBy': actor.id,
+    'cancellation.decidedAt': now,
+    'cancellation.decisionNote': decisionNote
+  });
+  await warehouseRepository.activity({
+    orderNumber: order.orderNumber,
+    type: 'cancellation_approved',
+    message: `${actor.name} approved cancellation${decisionNote ? `: ${decisionNote}` : ''}`,
+    user: actor
+  });
+  return updated;
+};
+
+export const listRequests = asyncHandler(async (_req, res) => {
+  const orders = await orderRepository.list();
+  sendSuccess(res, {
+    data: orders.filter((order) => order.cancellation?.status === 'pending'),
+    meta: { count: orders.filter((order) => order.cancellation?.status === 'pending').length }
+  });
+});
+
+export const decide = asyncHandler(async (req, res) => {
+  const { orderNumber } = req.validated.params;
+  const { decision, note = '' } = req.validated.body;
+  const order = await orderRepository.findByOrderNumber(orderNumber);
+  if (!order) throw notFound('Order not found');
+  if (order.cancellation?.status !== 'pending') {
+    throw badRequest('This order has no pending cancellation request');
+  }
+  if (decision === 'approve') {
+    return sendSuccess(res, {
+      data: await finalize(order, req.demoUser, note),
+      message: 'Cancellation approved and inventory released'
+    });
+  }
+  const updated = await orderRepository.update(orderNumber, {
+    'cancellation.status': 'rejected',
+    'cancellation.decidedBy': req.demoUser.id,
+    'cancellation.decidedAt': new Date(),
+    'cancellation.decisionNote': note
+  });
+  await warehouseRepository.activity({
+    orderNumber,
+    type: 'cancellation_rejected',
+    message: `${req.demoUser.name} rejected the cancellation request${note ? `: ${note}` : ''}`,
+    user: req.demoUser
+  });
+  return sendSuccess(res, { data: updated, message: 'Cancellation request rejected' });
+});

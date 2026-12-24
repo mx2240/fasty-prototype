@@ -34,6 +34,9 @@ const stageLabel = (stage) => ({
   ready_pickup: 'Ready for pickup',
   collected: 'Collected'
 }[stage] || stage);
+const rejectCancelled = (order) => {
+  if (order.status === 'cancelled') throw badRequest('Cancelled orders cannot be processed');
+};
 const applyPatch = (record, patch) => {
   const next = { ...record };
   for (const [key, value] of Object.entries(patch)) {
@@ -109,6 +112,7 @@ export const warehouseRepository = {
   async claim(orderNumber, user) {
     const order = await this.getOrder(orderNumber);
     if (!order) throw notFound('Order not found');
+    rejectCancelled(order);
     if (order.warehouse.claimedBy) throw conflict('This order has already been claimed');
     if (order.status !== 'placed' || order.warehouse.stage !== 'new') {
       throw badRequest('Only incoming orders can be claimed');
@@ -127,6 +131,7 @@ export const warehouseRepository = {
   async pickItem(orderNumber, productId, input, user) {
     const order = await this.getOrder(orderNumber);
     if (!order) throw notFound('Order not found');
+    rejectCancelled(order);
     if (order.warehouse.stage !== 'picking' || order.warehouse.claimedBy !== user.id) {
       throw badRequest('This order is not assigned to you for picking');
     }
@@ -166,6 +171,7 @@ export const warehouseRepository = {
   async finishPicking(orderNumber, user) {
     const order = await this.getOrder(orderNumber);
     if (!order) throw notFound('Order not found');
+    rejectCancelled(order);
     if (order.warehouse.claimedBy !== user.id || order.warehouse.stage !== 'picking') {
       throw badRequest('This order is not assigned to you for picking');
     }
@@ -183,6 +189,7 @@ export const warehouseRepository = {
   async startPacking(orderNumber, user) {
     const order = await this.getOrder(orderNumber);
     if (!order) throw notFound('Order not found');
+    rejectCancelled(order);
     if (!['picked', 'packing'].includes(order.warehouse.stage)) throw badRequest('Order is not ready for packing');
     if (order.warehouse.claimedBy !== user.id) throw badRequest('Only the assigned warehouse user can pack this order');
     const updated = await this.save(orderNumber, {
@@ -196,6 +203,7 @@ export const warehouseRepository = {
   async createBag(orderNumber, user) {
     const order = await this.getOrder(orderNumber);
     if (!order) throw notFound('Order not found');
+    rejectCancelled(order);
     if (!['picked', 'packing'].includes(order.warehouse.stage) || order.warehouse.claimedBy !== user.id) {
       throw badRequest('Order is not in the packing queue');
     }
@@ -210,6 +218,7 @@ export const warehouseRepository = {
   async assignBag(orderNumber, bagId, input, user) {
     const order = await this.getOrder(orderNumber);
     if (!order) throw notFound('Order not found');
+    rejectCancelled(order);
     if (order.warehouse.stage !== 'packing' || order.warehouse.claimedBy !== user.id) throw badRequest('Order is not being packed by you');
     const bagIndex = (order.warehouse.bags || []).findIndex((bag) => bag.bagId === bagId);
     if (bagIndex < 0) throw notFound('Bag not found');
@@ -233,6 +242,7 @@ export const warehouseRepository = {
   async packBag(orderNumber, bagId, user) {
     const order = await this.getOrder(orderNumber);
     if (!order) throw notFound('Order not found');
+    rejectCancelled(order);
     if (order.warehouse.stage !== 'packing' || order.warehouse.claimedBy !== user.id) throw badRequest('Order is not being packed by you');
     const bagIndex = (order.warehouse.bags || []).findIndex((bag) => bag.bagId === bagId);
     if (bagIndex < 0) throw notFound('Bag not found');
@@ -249,6 +259,7 @@ export const warehouseRepository = {
   async ready(orderNumber, user) {
     const order = await this.getOrder(orderNumber);
     if (!order) throw notFound('Order not found');
+    rejectCancelled(order);
     if (order.warehouse.stage !== 'packing' || order.warehouse.claimedBy !== user.id) throw badRequest('Order is not being packed by you');
     if (!order.warehouse.bags?.length || order.warehouse.bags.some((bag) => bag.status !== 'packed')) throw badRequest('Pack every bag before marking the order ready');
     for (const item of order.items.filter((line) => line.pickStatus === 'picked')) {
@@ -264,6 +275,7 @@ export const warehouseRepository = {
   async pickup(orderNumber, verification, user) {
     const order = await this.getOrder(orderNumber);
     if (!order) throw notFound('Order not found');
+    rejectCancelled(order);
     if (order.warehouse.stage !== 'ready_pickup') throw badRequest('Order is not ready for customer pickup');
     if (!verification.trim()) throw badRequest('Pickup verification is required');
     const updated = await this.save(orderNumber, {
@@ -279,6 +291,7 @@ export const warehouseRepository = {
   async handover(orderNumber, user) {
     const order = await this.getOrder(orderNumber);
     if (!order) throw notFound('Order not found');
+    rejectCancelled(order);
     if (order.warehouse.stage !== 'ready_dispatch') throw badRequest('Order is not ready for dispatch handover');
     const updated = await this.save(orderNumber, { 'warehouse.handedOverAt': new Date() });
     await this.activity({ orderNumber, type: 'dispatch_handover', message: `${user.name} recorded dispatch handover; rider assignment is not implemented`, user });

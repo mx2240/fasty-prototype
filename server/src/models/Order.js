@@ -57,6 +57,18 @@ const orderSchema = new mongoose.Schema(
     notes: { type: String, default: '' },
     isPrototype: { type: Boolean, default: true }
     ,
+    inventoryReservedAt: Date,
+    inventoryReleasedAt: Date,
+    cancellation: {
+      status: { type: String, enum: ['', 'pending', 'approved', 'rejected'], default: '' },
+      reason: { type: String, default: '' },
+      note: { type: String, default: '' },
+      requestedBy: { type: String, default: '' },
+      requestedAt: Date,
+      decidedBy: { type: String, default: '' },
+      decidedAt: Date,
+      decisionNote: { type: String, default: '' }
+    },
     warehouse: {
       stage: {
         type: String,

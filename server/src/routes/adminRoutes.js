@@ -35,6 +35,8 @@ import { getSettings, updateSettings } from '../controllers/adminSettingControll
 import * as schemas from '../schemas/adminSchemas.js';
 import * as deliveryController from '../controllers/adminDeliveryController.js';
 import * as deliverySchemas from '../schemas/adminDeliverySchemas.js';
+import * as cancellationController from '../controllers/cancellationController.js';
+import * as cancellationSchemas from '../schemas/cancellationSchemas.js';
 
 const router = Router();
 
@@ -75,6 +77,8 @@ router.patch('/users/:id', validate(schemas.userIdPatchSchema), updateUser);
 
 router.get('/settings', getSettings);
 router.patch('/settings', validate(schemas.storeSettingsUpdateSchema), updateSettings);
+router.get('/cancellations', cancellationController.listRequests);
+router.post('/orders/:orderNumber/cancellation', validate(cancellationSchemas.cancellationDecision), cancellationController.decide);
 
 router.get('/deliveries/issues', deliveryController.listIssues);
 router.get('/deliveries', validate(deliverySchemas.deliveryQuery), deliveryController.listDeliveries);

@@ -20,6 +20,56 @@ const normalizeMovement = (doc) => {
 const findProductRecord = (id) => memoryStore.products.find((p) => p.id === id || p.slug === id) || null;
 
 export const inventoryRepository = {
+  async reserve(items = []) {
+    const reservations = [];
+    try {
+      for (const item of items) {
+        const quantity = Number(item.quantity);
+        if (!Number.isInteger(quantity) || quantity < 1) throw badRequest('Invalid inventory reservation quantity');
+        if (env.dbMode === 'mongodb') {
+          const product = await Product.findOneAndUpdate(
+            {
+              $or: [{ _id: item.productId }, { slug: item.productId }],
+              $expr: { $gte: [{ $subtract: ['$stock', '$reserved'] }, quantity] }
+            },
+            { $inc: { reserved: quantity } },
+            { new: true, runValidators: true }
+          );
+          if (!product) throw badRequest(`Insufficient available stock for ${item.name || item.productId}`);
+          reservations.push({ productId: String(product._id), quantity });
+        } else {
+          const product = findProductRecord(item.productId);
+          if (!product) throw notFound('Product not found');
+          const available = toNumber(product.stock, 0) - toNumber(product.reserved, 0);
+          if (available < quantity) throw badRequest(`Insufficient available stock for ${product.name}`);
+          product.reserved = toNumber(product.reserved, 0) + quantity;
+          reservations.push({ productId: product.id, quantity });
+        }
+      }
+      return reservations;
+    } catch (error) {
+      if (reservations.length) await this.release(reservations);
+      throw error;
+    }
+  },
+
+  async release(items = []) {
+    for (const item of items) {
+      const quantity = Number(item.quantity);
+      if (!Number.isInteger(quantity) || quantity < 1) continue;
+      if (env.dbMode === 'mongodb') {
+        const product = await Product.findOne({ $or: [{ _id: item.productId }, { slug: item.productId }] });
+        if (product) {
+          product.reserved = Math.max(0, toNumber(product.reserved, 0) - quantity);
+          await product.save();
+        }
+      } else {
+        const product = findProductRecord(item.productId);
+        if (product) product.reserved = Math.max(0, toNumber(product.reserved, 0) - quantity);
+      }
+    }
+  },
+
   /**
    * All products with availability view, optionally filtered by search (name/{category}).
    */

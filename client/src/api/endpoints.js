@@ -22,6 +22,12 @@ export const createOrder = (payload) =>
 
 export const getOrder = (orderNumber) =>
   apiRequest(`/orders/${encodeURIComponent(orderNumber)}`);
+export const requestOrderCancellation = (orderNumber, body, token) =>
+  apiRequest(`/orders/${encodeURIComponent(orderNumber)}/cancel`, {
+    method: 'POST',
+    body,
+    demoToken: token
+  });
 
 export const getDemoUsers = () => apiRequest('/auth/demo-users');
 
@@ -101,6 +107,14 @@ export const updateOrderStatus = (orderNumber, { status }, token) =>
   apiRequest(`/admin/orders/${encodeURIComponent(orderNumber)}`, {
     method: 'PATCH',
     body: { status },
+    demoToken: token
+  });
+export const listCancellationRequests = (token) =>
+  apiRequest('/admin/cancellations', { demoToken: token });
+export const decideCancellation = (orderNumber, body, token) =>
+  apiRequest(`/admin/orders/${encodeURIComponent(orderNumber)}/cancellation`, {
+    method: 'POST',
+    body,
     demoToken: token
   });
 
