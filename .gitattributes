@@ -1,9 +1,3 @@
-# Keep source files using LF in Git and working copies
-* text=auto eol=lf
-
-# Windows scripts
-*.bat text eol=crlf
-*.cmd text eol=
 
 
 
