@@ -1,0 +1,506 @@
+import { useEffect, useState } from 'react';
+import { Link, useNavigate } from 'react-router-dom';
+import {
+  ArrowLeft,
+  ArrowRight,
+  Banknote,
+  CheckCircle2,
+  CreditCard,
+  MapPin,
+  ShieldAlert,
+  ShoppingBag,
+  Store,
+  Truck
+} from 'lucide-react';
+import { createOrder, getCheckoutConfig } from '../api/endpoints.js';
+import { Alert } from '../components/ui/Alert.jsx';
+import { Badge } from '../components/ui/Badge.jsx';
+import { Button } from '../components/ui/Button.jsx';
+import { Card } from '../components/ui/Card.jsx';
+import { Spinner } from '../components/ui/Spinner.jsx';
+import { SAMPLE_DELIVERY_AREAS } from '../config/storefront.js';
+import { useCart } from '../context/CartContext.jsx';
+import { useToast } from '../context/ToastContext.jsx';
+import { useTheme } from '../theme/ThemeProvider.jsx';
+import { formatGhs } from '../utils/cartMath.js';
+import { rememberOrder } from '../utils/orderStorage.js';
+
+const PAYMENT_ICONS = {
+  momo_mtn_simulated: Banknote,
+  momo_telecel_simulated: Banknote,
+  card_simulated: CreditCard,
+  cash_on_delivery_simulated: Banknote
+};
+
+export function CheckoutPage() {
+  const navigate = useNavigate();
+  const { demoUser, demoToken } = useTheme();
+  const { notify } = useToast();
+  const {
+    lines,
+    rawItems,
+    isCatalogLoading,
+    deliveryFeeGhs,
+    deliveryArea,
+    setDeliveryArea,
+    subtotalGhs,
+    clearCart
+  } = useCart();
+
+  const [config, setConfig] = useState(null);
+  const [configError, setConfigError] = useState(null);
+  const [configLoading, setConfigLoading] = useState(true);
+  const [form, setForm] = useState(() => ({
+    customerName: demoUser ? demoUser.name.split(' (')[0] : '',
+    customerPhone: '',
+    fulfilmentMethod: 'delivery',
+    deliveryArea,
+    deliveryAddress: '',
+    notes: '',
+    paymentMethod: 'momo_mtn_simulated'
+  }));
+  const [errors, setErrors] = useState({});
+  const [submitError, setSubmitError] = useState(null);
+  const [isSubmitting, setIsSubmitting] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    getCheckoutConfig()
+      .then((payload) => {
+        if (!cancelled) setConfig(payload.data);
+      })
+      .catch((err) => {
+        if (!cancelled) setConfigError(err.message);
+      })
+      .finally(() => {
+        if (!cancelled) setConfigLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  useEffect(() => {
+    setForm((current) => ({ ...current, deliveryArea }));
+  }, [deliveryArea]);
+
+  const updateField = (field, value) => {
+    setForm((current) => ({ ...current, [field]: value }));
+    setErrors((current) => ({ ...current, [field]: undefined }));
+    if (field === 'deliveryArea') setDeliveryArea(value);
+  };
+
+  const areas = config?.sampleDeliveryAreas || SAMPLE_DELIVERY_AREAS;
+  const methods = config?.paymentMethods || [];
+  const fee = form.fulfilmentMethod === 'delivery' ? deliveryFeeGhs : 0;
+  const total = Math.round((subtotalGhs + fee + Number.EPSILON) * 100) / 100;
+
+  const validate = () => {
+    const nextErrors = {};
+    if (form.customerName.trim().length < 2) {
+      nextErrors.customerName = 'Enter a fictional customer name (at least 2 characters).';
+    }
+    if (form.customerPhone.trim().length < 7 || !/^[0-9+\s()-]+$/.test(form.customerPhone.trim())) {
+      nextErrors.customerPhone = 'Enter a sample phone number using digits, spaces, +, - or parentheses.';
+    }
+    if (form.fulfilmentMethod === 'delivery') {
+      if (!form.deliveryArea) nextErrors.deliveryArea = 'Select a sample delivery area.';
+      if (form.deliveryAddress.trim().length < 5) {
+        nextErrors.deliveryAddress = 'Enter a sample delivery address (at least 5 characters).';
+      }
+    }
+    if (!form.paymentMethod) nextErrors.paymentMethod = 'Choose a simulated payment option.';
+    if (lines.length === 0) nextErrors.items = 'Your basket is empty.';
+    return nextErrors;
+  };
+
+  const handleSubmit = async (event) => {
+    event.preventDefault();
+    setSubmitError(null);
+    const nextErrors = validate();
+    setErrors(nextErrors);
+    if (Object.keys(nextErrors).length > 0) {
+      setSubmitError('Please correct the highlighted fields before placing your demo order.');
+      return;
+    }
+
+    setIsSubmitting(true);
+    try {
+      const payload = {
+        customerName: form.customerName.trim(),
+        customerPhone: form.customerPhone.trim(),
+        fulfilmentMethod: form.fulfilmentMethod,
+        deliveryArea: form.fulfilmentMethod === 'delivery' ? form.deliveryArea : '',
+        deliveryAddress: form.fulfilmentMethod === 'delivery' ? form.deliveryAddress.trim() : '',
+        notes: form.notes.trim(),
+        paymentMethod: form.paymentMethod,
+        items: lines.map(({ product, quantity }) => ({ productId: product.id, quantity })),
+        ...(demoToken ? { demoToken } : {})
+      };
+      const result = await createOrder(payload);
+      clearCart();
+      rememberOrder(result.data.orderNumber);
+      notify('Simulated demo order placed successfully', 'success');
+      navigate(`/orders/${encodeURIComponent(result.data.orderNumber)}/confirmation`);
+    } catch (err) {
+      const details = Array.isArray(err.details)
+        ? ` (${err.details.map((item) => item.message).join('; ')})`
+        : '';
+      setSubmitError(`${err.message}${details}`);
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  if (!isCatalogLoading && rawItems.length === 0 && lines.length === 0) {
+    return (
+      <div className="mx-auto max-w-xl px-4 py-16">
+        <Card className="p-10 text-center">
+          <span className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-brand-soft text-brand">
+            <ShoppingBag className="h-7 w-7" aria-hidden="true" />
+          </span>
+          <h1 className="mt-5 text-2xl font-extrabold text-ink">Nothing to check out yet</h1>
+          <p className="mt-2 text-sm text-ink-muted">
+            Add sample groceries to your basket before starting the demo checkout.
+          </p>
+          <Link to="/shop" className="mt-6 inline-block">
+            <Button>
+              Browse groceries
+              <ArrowRight className="h-4 w-4" aria-hidden="true" />
+            </Button>
+          </Link>
+        </Card>
+      </div>
+    );
+  }
+
+  return (
+    <div className="mx-auto max-w-7xl px-4 py-8 sm:px-6 lg:px-8">
+      <Link to="/cart" className="inline-flex items-center gap-1.5 text-xs font-bold text-ink-muted hover:text-brand-dark">
+        <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
+        Back to basket
+      </Link>
+
+      <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <Badge tone="brand">Prototype checkout</Badge>
+          <h1 className="mt-3 text-3xl font-extrabold tracking-tight text-ink sm:text-4xl">
+            Demo checkout
+          </h1>
+          <p className="mt-1.5 text-sm text-ink-muted">
+            Fictional details only · all prices and totals are recalculated by the API.
+          </p>
+        </div>
+        <Badge tone="warning">
+          <ShieldAlert className="h-3.5 w-3.5" aria-hidden="true" />
+          Simulated payments · no real charge
+        </Badge>
+      </div>
+
+      <Alert tone="info" title="Prototype notice" className="mt-5">
+        {config?.prototypeNotice ||
+          'Fictional sample data only. Do not enter real customer information or payment credentials.'}
+      </Alert>
+
+      {configError && (
+        <Alert tone="error" title="Checkout options could not be refreshed" className="mt-4">
+          {configError} — sample fallback options are shown below.
+        </Alert>
+      )}
+
+      <form onSubmit={handleSubmit} noValidate className="mt-7 grid gap-6 lg:grid-cols-[1.35fr_1fr]">
+        <div className="space-y-6">
+          {/* Customer info */}
+          <Card className="p-6">
+            <h2 className="text-lg font-extrabold text-ink">1. Customer information</h2>
+            <p className="mt-1 text-xs text-ink-muted">
+              Use fictional sample details (for example, the demo customer profile).
+            </p>
+
+            <div className="mt-5 grid gap-4 sm:grid-cols-2">
+              <div>
+                <label htmlFor="customerName" className="mb-1.5 block text-xs font-bold text-ink">
+                  Customer name <span className="text-brand">*</span>
+                </label>
+                <input
+                  id="customerName"
+                  type="text"
+                  autoComplete="off"
+                  value={form.customerName}
+                  onChange={(event) => updateField('customerName', event.target.value)}
+                  aria-invalid={Boolean(errors.customerName)}
+                  aria-describedby={errors.customerName ? 'customerName-error' : undefined}
+                  placeholder="e.g. Kwame Mensah (Sample)"
+                  className={`h-11 w-full rounded-xl border bg-surface-alt px-3.5 text-sm text-ink placeholder:text-ink-muted focus:bg-surface-card ${
+                    errors.customerName ? 'border-rose-400' : 'border-surface-border focus:border-brand'
+                  }`}
+                />
+                {errors.customerName && <p id="customerName-error" className="mt-1.5 text-xs font-semibold text-rose-700">{errors.customerName}</p>}
+              </div>
+
+              <div>
+                <label htmlFor="customerPhone" className="mb-1.5 block text-xs font-bold text-ink">
+                  Phone number <span className="text-brand">*</span>
+                </label>
+                <input
+                  id="customerPhone"
+                  type="tel"
+                  autoComplete="off"
+                  value={form.customerPhone}
+                  onChange={(event) => updateField('customerPhone', event.target.value)}
+                  aria-invalid={Boolean(errors.customerPhone)}
+                  aria-describedby={errors.customerPhone ? 'customerPhone-error' : 'customerPhone-hint'}
+                  placeholder="e.g. 000-000-0000 (sample)"
+                  className={`h-11 w-full rounded-xl border bg-surface-alt px-3.5 text-sm text-ink placeholder:text-ink-muted focus:bg-surface-card ${
+                    errors.customerPhone ? 'border-rose-400' : 'border-surface-border focus:border-brand'
+                  }`}
+                />
+                {errors.customerPhone ? (
+                  <p id="customerPhone-error" className="mt-1.5 text-xs font-semibold text-rose-700">{errors.customerPhone}</p>
+                ) : (
+                  <p id="customerPhone-hint" className="mt-1.5 text-[11px] text-ink-muted">Fictional number only.</p>
+                )}
+              </div>
+            </div>
+          </Card>
+
+          {/* Fulfilment */}
+          <Card className="p-6">
+            <h2 className="text-lg font-extrabold text-ink">2. Delivery or pickup</h2>
+            <p className="mt-1 text-xs text-ink-muted">
+              Choose a demo fulfilment option. Sample Kumasi areas only — live coverage is not configured.
+            </p>
+
+            <div className="mt-5 grid gap-3 sm:grid-cols-2" role="radiogroup" aria-label="Fulfilment method">
+              {[
+                {
+                  id: 'delivery',
+                  icon: Truck,
+                  title: 'Sample delivery',
+                  detail: `Demo fee ${formatGhs(deliveryFeeGhs)} · Kumasi sample areas`
+                },
+                {
+                  id: 'pickup',
+                  icon: Store,
+                  title: 'Sample pickup',
+                  detail: 'Demo fee GHS 0.00 · placeholder location'
+                }
+              ].map(({ id, icon: Icon, title, detail }) => (
+                <label
+                  key={id}
+                  className={`flex cursor-pointer items-start gap-3 rounded-xl border p-4 transition-colors ${
+                    form.fulfilmentMethod === id
+                      ? 'border-brand bg-brand-soft/60'
+                      : 'border-surface-border bg-surface-alt hover:border-brand/50'
+                  }`}
+                >
+                  <input
+                    type="radio"
+                    name="fulfilmentMethod"
+                    value={id}
+                    checked={form.fulfilmentMethod === id}
+                    onChange={() => updateField('fulfilmentMethod', id)}
+                    className="mt-1 accent-brand"
+                  />
+                  <Icon className="h-4 w-4 shrink-0 text-brand" aria-hidden="true" />
+                  <span>
+                    <span className="block text-sm font-bold text-ink">{title}</span>
+                    <span className="mt-0.5 block text-xs text-ink-muted">{detail}</span>
+                  </span>
+                </label>
+              ))}
+            </div>
+
+            {form.fulfilmentMethod === 'delivery' ? (
+              <div className="mt-5 grid gap-4">
+                <div>
+                  <label htmlFor="deliveryArea" className="mb-1.5 block text-xs font-bold text-ink">
+                    Sample delivery area <span className="text-brand">*</span>
+                  </label>
+                  <select
+                    id="deliveryArea"
+                    value={form.deliveryArea}
+                    onChange={(event) => updateField('deliveryArea', event.target.value)}
+                    aria-invalid={Boolean(errors.deliveryArea)}
+                    className={`h-11 w-full rounded-xl border bg-surface-alt px-3 text-sm font-medium text-ink focus:bg-surface-card ${
+                      errors.deliveryArea ? 'border-rose-400' : 'border-surface-border focus:border-brand'
+                    }`}
+                  >
+                    <option value="">Select a sample area</option>
+                    {areas.map((area) => (
+                      <option key={area} value={area}>{area}</option>
+                    ))}
+                  </select>
+                  {errors.deliveryArea && <p className="mt-1.5 text-xs font-semibold text-rose-700">{errors.deliveryArea}</p>}
+                </div>
+                <div>
+                  <label htmlFor="deliveryAddress" className="mb-1.5 block text-xs font-bold text-ink">
+                    Sample delivery address <span className="text-brand">*</span>
+                  </label>
+                  <textarea
+                    id="deliveryAddress"
+                    rows={2}
+                    value={form.deliveryAddress}
+                    onChange={(event) => updateField('deliveryAddress', event.target.value)}
+                    aria-invalid={Boolean(errors.deliveryAddress)}
+                    aria-describedby={errors.deliveryAddress ? 'deliveryAddress-error' : 'deliveryAddress-hint'}
+                    placeholder="e.g. Sample Street, Adum (fictional address)"
+                    className={`w-full rounded-xl border bg-surface-alt p-3 text-sm text-ink placeholder:text-ink-muted focus:bg-surface-card ${
+                      errors.deliveryAddress ? 'border-rose-400' : 'border-surface-border focus:border-brand'
+                    }`}
+                  />
+                  {errors.deliveryAddress ? (
+                    <p id="deliveryAddress-error" className="mt-1.5 text-xs font-semibold text-rose-700">{errors.deliveryAddress}</p>
+                  ) : (
+                    <p id="deliveryAddress-hint" className="mt-1.5 text-[11px] text-ink-muted">
+                      Do not enter a real residential address in this prototype.
+                    </p>
+                  )}
+                </div>
+              </div>
+            ) : (
+              <div className="mt-5 flex items-start gap-3 rounded-xl border border-surface-border bg-surface-alt p-4 text-xs text-ink-muted">
+                <MapPin className="mt-0.5 h-4 w-4 shrink-0 text-brand" aria-hidden="true" />
+                <p>
+                  <strong className="text-ink">Sample pickup placeholder:</strong> Adum, Kumasi. This is
+                  a fictional collection point for demo purposes only — no real pickup location is configured.
+                </p>
+              </div>
+            )}
+
+            <div className="mt-5">
+              <label htmlFor="notes" className="mb-1.5 block text-xs font-bold text-ink">
+                Order notes <span className="font-medium text-ink-muted">(optional)</span>
+              </label>
+              <textarea
+                id="notes"
+                rows={2}
+                maxLength={400}
+                value={form.notes}
+                onChange={(event) => updateField('notes', event.target.value)}
+                placeholder="Any fictional demo notes…"
+                className="w-full rounded-xl border border-surface-border bg-surface-alt p-3 text-sm text-ink placeholder:text-ink-muted focus:border-brand focus:bg-surface-card"
+              />
+            </div>
+          </Card>
+
+          {/* Simulated payment */}
+          <Card className="p-6">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h2 className="text-lg font-extrabold text-ink">3. Simulated payment</h2>
+              <Badge tone="warning">Demo only · no credentials</Badge>
+            </div>
+            <p className="mt-1 text-xs text-ink-muted">
+              Select a Ghanaian-market-inspired demo option. No Paystack, mobile money prompt, card
+              entry or real transaction takes place.
+            </p>
+
+            {configLoading ? (
+              <div className="mt-5 flex items-center gap-2 text-sm text-ink-muted">
+                <Spinner label="Loading payment options" /> Loading simulated payment options…
+              </div>
+            ) : (
+              <div className="mt-5 space-y-2.5" role="radiogroup" aria-label="Simulated payment method">
+                {methods.map((method) => {
+                  const Icon = PAYMENT_ICONS[method.id] || Banknote;
+                  return (
+                    <label
+                      key={method.id}
+                      className={`flex cursor-pointer items-start gap-3 rounded-xl border p-3.5 transition-colors ${
+                        form.paymentMethod === method.id
+                          ? 'border-brand bg-brand-soft/60'
+                          : 'border-surface-border bg-surface-alt hover:border-brand/50'
+                      }`}
+                    >
+                      <input
+                        type="radio"
+                        name="paymentMethod"
+                        value={method.id}
+                        checked={form.paymentMethod === method.id}
+                        onChange={() => updateField('paymentMethod', method.id)}
+                        className="mt-1 accent-brand"
+                      />
+                      <Icon className="h-4 w-4 shrink-0 text-brand" aria-hidden="true" />
+                      <span>
+                        <span className="block text-sm font-bold text-ink">{method.label}</span>
+                        <span className="block text-xs text-ink-muted">{method.description}</span>
+                      </span>
+                    </label>
+                  );
+                })}
+              </div>
+            )}
+          </Card>
+        </div>
+
+        {/* Summary */}
+        <Card className="h-fit p-6 lg:sticky lg:top-28">
+          <h2 className="text-lg font-extrabold text-ink">Checkout summary</h2>
+          <p className="mt-1 text-xs text-ink-muted">Prices and totals are confirmed by the API.</p>
+
+          {isCatalogLoading ? (
+            <div className="mt-5 flex items-center gap-2 text-sm text-ink-muted">
+              <Spinner label="Loading basket" /> Loading basket items…
+            </div>
+          ) : (
+            <ul className="mt-5 divide-y divide-surface-border">
+              {lines.map(({ product, quantity, lineTotalGhs }) => (
+                <li key={product.id} className="flex items-center justify-between gap-3 py-3 text-sm">
+                  <div className="min-w-0">
+                    <p className="truncate font-bold text-ink">{product.name}</p>
+                    <p className="text-xs text-ink-muted">
+                      {quantity} × {formatGhs(product.priceGhs)} · {product.unit}
+                    </p>
+                  </div>
+                  <p className="shrink-0 font-bold tabular-nums text-ink">{formatGhs(lineTotalGhs)}</p>
+                </li>
+              ))}
+            </ul>
+          )}
+
+          <dl className="mt-4 space-y-3 border-t border-surface-border pt-4 text-sm">
+            <div className="flex items-center justify-between">
+              <dt className="text-ink-muted">Subtotal</dt>
+              <dd className="font-bold tabular-nums text-ink">{formatGhs(subtotalGhs)}</dd>
+            </div>
+            <div className="flex items-center justify-between">
+              <dt className="text-ink-muted">
+                Delivery fee {form.fulfilmentMethod === 'pickup' ? '(pickup)' : '(demo value)'}
+              </dt>
+              <dd className="font-bold tabular-nums text-ink">{formatGhs(fee)}</dd>
+            </div>
+            <div className="flex items-center justify-between border-t border-surface-border pt-3">
+              <dt className="font-extrabold text-ink">Total</dt>
+              <dd className="text-2xl font-extrabold tabular-nums text-brand-dark">{formatGhs(total)}</dd>
+            </div>
+          </dl>
+
+          {submitError && (
+            <Alert tone="error" title="Order could not be placed" className="mt-4">
+              {submitError}
+            </Alert>
+          )}
+
+          <Button type="submit" size="lg" className="mt-5 w-full" disabled={isSubmitting || lines.length === 0}>
+            {isSubmitting ? (
+              <>
+                <Spinner label="Placing order" /> Placing demo order…
+              </>
+            ) : (
+              <>
+                <CheckCircle2 className="h-4 w-4" aria-hidden="true" />
+                Place demo order
+              </>
+            )}
+          </Button>
+
+          <p className="mt-4 flex items-start gap-1.5 text-[11px] leading-relaxed text-ink-muted">
+            <ShieldAlert className="mt-0.5 h-3.5 w-3.5 shrink-0 text-brand" aria-hidden="true" />
+            By placing a demo order you acknowledge this is a prototype: no payment is processed,
+            no real customer data should be stored, and no delivery is scheduled.
+          </p>
+        </Card>
+      </form>
+    </div>
+  );
+}

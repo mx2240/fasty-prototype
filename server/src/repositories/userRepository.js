@@ -1,0 +1,39 @@
+import { env } from '../config/env.js';
+import { User } from '../models/User.js';
+import { memoryStore } from './memoryStore.js';
+
+const normalize = (doc) => {
+  const obj = typeof doc.toObject === 'function' ? doc.toObject() : { ...doc };
+  return { ...obj, id: String(obj._id ?? obj.id) };
+};
+
+export const userRepository = {
+  async list() {
+    if (env.dbMode === 'mongodb') {
+      const docs = await User.find({ isActive: true }).sort({ role: 1, name: 1 }).lean();
+      return docs.map(normalize);
+    }
+    return memoryStore.users.filter((u) => u.isActive !== false).map(normalize);
+  },
+
+  async findByEmail(email) {
+    const normalized = email.trim().toLowerCase();
+    if (env.dbMode === 'mongodb') {
+      const doc = await User.findOne({ email: normalized, isActive: true }).lean();
+      return doc ? normalize(doc) : null;
+    }
+    const user = memoryStore.users.find(
+      (u) => u.email.toLowerCase() === normalized && u.isActive !== false
+    );
+    return user ? normalize(user) : null;
+  },
+
+  async findById(id) {
+    if (env.dbMode === 'mongodb') {
+      const doc = await User.findOne({ _id: id, isActive: true }).lean();
+      return doc ? normalize(doc) : null;
+    }
+    const user = memoryStore.users.find((u) => u.id === id && u.isActive !== false);
+    return user ? normalize(user) : null;
+  }
+};

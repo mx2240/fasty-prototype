@@ -1,0 +1,24 @@
+{
+  "name": "fasty-server",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "FASTY prototype API (Express + Mongoose)",
+  "scripts": {
+    "dev": "nodemon src/index.js",
+    "start": "node src/index.js",
+    "test": "node --test test/*.test.js"
+  },
+  "dependencies": {
+    "cors": "^2.8.5",
+    "dotenv": "^16.4.7",
+    "express": "^4.21.2",
+    "helmet": "^8.0.0",
+    "mongoose": "^9.13.6",
+    "morgan": "^1.10.0",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "nodemon": "^3.1.9"
+  }
+}
