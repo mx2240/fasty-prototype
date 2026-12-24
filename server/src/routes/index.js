@@ -5,6 +5,8 @@ import catalogRoutes from './catalogRoutes.js';
 import authRoutes from './authRoutes.js';
 import themeRoutes from './themeRoutes.js';
 import orderRoutes from './orderRoutes.js';
+import adminRoutes from './adminRoutes.js';
+import warehouseRoutes from './warehouseRoutes.js';
 
 const router = Router();
 
@@ -13,6 +15,8 @@ router.use('/catalog', catalogRoutes);
 router.use('/auth', authRoutes);
 router.use('/theme', themeRoutes);
 router.use('/orders', orderRoutes);
+router.use('/admin', adminRoutes);
+router.use('/warehouse', warehouseRoutes);
 
 export const apiRouter = router;
 export const apiPrefix = env.apiPrefix;

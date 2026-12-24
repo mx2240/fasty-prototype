@@ -1,6 +1,7 @@
 import { env } from '../config/env.js';
 import { User } from '../models/User.js';
 import { memoryStore } from './memoryStore.js';
+import { notFound } from '../utils/ApiError.js';
 
 const normalize = (doc) => {
   const obj = typeof doc.toObject === 'function' ? doc.toObject() : { ...doc };
@@ -14,6 +15,15 @@ export const userRepository = {
       return docs.map(normalize);
     }
     return memoryStore.users.filter((u) => u.isActive !== false).map(normalize);
+  },
+
+  /** All users including inactive ones (admin user list). */
+  async listAll() {
+    if (env.dbMode === 'mongodb') {
+      const docs = await User.find({}).sort({ role: 1, name: 1 }).lean();
+      return docs.map(normalize);
+    }
+    return memoryStore.users.map(normalize);
   },
 
   async findByEmail(email) {
@@ -35,5 +45,21 @@ export const userRepository = {
     }
     const user = memoryStore.users.find((u) => u.id === id && u.isActive !== false);
     return user ? normalize(user) : null;
+  },
+
+  /**
+   * Updates a user by id (or email) and merges the patch.
+   */
+  async update(id, patch) {
+    if (env.dbMode === 'mongodb') {
+      const doc = await User.findOne({ $or: [{ _id: id }, { email: id }] });
+      if (!doc) throw notFound('User not found');
+      const updated = await User.findById(doc._id).set(patch).save();
+      return normalize(updated);
+    }
+    const record = memoryStore.users.find((u) => u.id === id || u.email === id);
+    if (!record) throw notFound('User not found');
+    Object.assign(record, patch);
+    return normalize(record);
   }
 };

@@ -1,6 +1,7 @@
 import { env } from '../config/env.js';
 import { Order } from '../models/Order.js';
 import { memoryStore } from './memoryStore.js';
+import { notFound } from '../utils/ApiError.js';
 
 const normalize = (doc) => {
   const obj = typeof doc.toObject === 'function' ? doc.toObject() : { ...doc };
@@ -39,5 +40,21 @@ export const orderRepository = {
       return docs.map(normalize);
     }
     return memoryStore.orders.map(normalize);
+  },
+
+  /**
+   * Updates an order by id or orderNumber. The patch is merged and saved.
+   */
+  async update(id, patch) {
+    if (env.dbMode === 'mongodb') {
+      const doc = await Order.findOne({ $or: [{ _id: id }, { orderNumber: id }] });
+      if (!doc) throw notFound('Order not found');
+      const updated = await Order.findById(doc._id).set(patch).save();
+      return normalize(updated);
+    }
+    const record = memoryStore.orders.find((o) => o.id === id || o.orderNumber === id);
+    if (!record) throw notFound('Order not found');
+    Object.assign(record, patch);
+    return normalize(record);
   }
 };

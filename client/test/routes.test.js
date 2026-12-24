@@ -22,6 +22,19 @@ const ROUTES = [
   '/orders/FST-20261224-A1B2C3',
   '/track',
   '/account',
+  '/admin',
+  '/admin/products',
+  '/admin/products/new',
+  '/admin/inventory',
+  '/admin/orders',
+  '/admin/orders/FST-20261224-A1B2C3',
+  '/admin/promotions',
+  '/admin/promotions/new',
+  '/admin/banners',
+  '/admin/banners/new',
+  '/admin/users',
+  '/admin/users/usr-admin',
+  '/admin/settings',
   '/does-not-exist'
 ];
 

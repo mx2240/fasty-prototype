@@ -22,7 +22,7 @@ export function createApp() {
     res.json({
       service: 'FASTY prototype API',
       docs: `${apiPrefix}/health`,
-      note: 'Customer storefront and simulated demo ordering are available; admin, warehouse and rider dashboards are not implemented yet.'
+      note: 'Customer storefront and simulated demo ordering are available. Admin dashboard is available to the demo admin profile.'
     });
   });
 

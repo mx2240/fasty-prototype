@@ -213,3 +213,92 @@ export const INITIAL_THEME = {
 };
 
 export const SAMPLE_ORDERS = [];
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+const isoOffsetFromNow = (offsetDays) => new Date(Date.now() + offsetDays * DAY_MS).toISOString();
+
+/**
+ * Sample promotions for the admin dashboard and storefront catalog.
+ * Dates are relative to "now" so the storefront only lists active, non-expired records.
+ */
+export const SAMPLE_PROMOTIONS = [
+  {
+    id: 'promo-welcome10',
+    code: 'WELCOME10',
+    title: 'Welcome 10% Off',
+    description: 'Ten percent off orders of GHS 50 or more.',
+    discountType: 'percentage',
+    value: 10,
+    minOrderValueGhs: 50,
+    categories: ['Staples'],
+    productIds: [],
+    startDate: isoOffsetFromNow(-1),
+    endDate: isoOffsetFromNow(30),
+    isActive: true
+  },
+  {
+    id: 'promo-fasty24',
+    code: 'FASTY24',
+    title: 'Fasty Coupon',
+    description: 'Use the FASTY24 coupon at checkout.',
+    discountType: 'coupon',
+    value: 0,
+    minOrderValueGhs: 0,
+    categories: [],
+    productIds: [],
+    startDate: isoOffsetFromNow(-1),
+    endDate: isoOffsetFromNow(30),
+    isActive: true
+  },
+  {
+    id: 'promo-hidden5',
+    code: 'HIDDEN5',
+    title: 'Hidden Discount',
+    description: 'This promotion is deactivated.',
+    discountType: 'fixed',
+    value: 5,
+    minOrderValueGhs: 0,
+    categories: [],
+    productIds: [],
+    startDate: isoOffsetFromNow(-1),
+    endDate: isoOffsetFromNow(30),
+    isActive: false
+  }
+];
+
+export const SAMPLE_BANNERS = [
+  {
+    id: 'banner-market',
+    title: 'Fresh from the market',
+    description: 'Seasonal produce delivered to your door in Kumasi.',
+    image: '',
+    ctaText: 'Shop now',
+    destination: '/catalog',
+    startDate: isoOffsetFromNow(-1),
+    endDate: isoOffsetFromNow(30),
+    isActive: true,
+    order: 1
+  },
+  {
+    id: 'banner-weekend',
+    title: 'Weekend bundle',
+    description: 'Weekend bundle promotion.',
+    image: '',
+    ctaText: 'View bundle',
+    destination: '/catalog',
+    startDate: isoOffsetFromNow(-1),
+    endDate: isoOffsetFromNow(30),
+    isActive: false,
+    order: 2
+  }
+];
+
+export const SAMPLE_STORE_SETTINGS = [
+  {
+    key: 'store-settings',
+    storeName: 'FASTY Prototype',
+    currency: 'GHS',
+    deliveryFeeGhs: 12,
+    isOpen: true
+  }
+];

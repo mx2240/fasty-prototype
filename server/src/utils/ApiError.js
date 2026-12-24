@@ -11,4 +11,5 @@ export const badRequest = (message, details) => new ApiError(400, message, detai
 export const unauthorized = (message = 'Authentication required') => new ApiError(401, message);
 export const forbidden = (message = 'You do not have permission for this action') =>
   new ApiError(403, message);
+export const conflict = (message = 'The resource has changed') => new ApiError(409, message);
 export const notFound = (message = 'Resource not found') => new ApiError(404, message);

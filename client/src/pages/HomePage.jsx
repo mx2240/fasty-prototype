@@ -12,7 +12,7 @@ import {
   Sparkles,
   Warehouse
 } from 'lucide-react';
-import { getHealth, getProducts as fetchProducts } from '../api/endpoints.js';
+import { getHealth, getProducts as fetchProducts, getStorefrontPromotions, getStorefrontBanners } from '../api/endpoints.js';
 import { HeroBasket } from '../components/catalog/HeroBasket.jsx';
 import { ProductCard } from '../components/catalog/ProductCard.jsx';
 import { ThemeSwitcher } from '../components/theme/ThemeSwitcher.jsx';
@@ -40,6 +40,9 @@ function byIds(products, ids) {
 export function HomePage() {
   const health = useApi(getHealth);
   const catalogue = useApi(fetchProducts);
+  const promotions = useApi(getStorefrontPromotions);
+  const banners = useApi(getStorefrontBanners);
+  const storefrontOffersReady = !promotions.isLoading && !promotions.error && !banners.isLoading && !banners.error;
 
   const products = useMemo(() => catalogue.data || [], [catalogue.data]);
   const categories = useMemo(() => {
@@ -194,6 +197,10 @@ export function HomePage() {
 
       {/* Promotional banners */}
       <section aria-label="Sample promotions" className="grid gap-4 lg:grid-cols-2">
+        {storefrontOffersReady ? (
+          renderStorefrontOffers(promotions.data, banners.data)
+        ) : (
+        <>
         <div id="offers" className="brand-gradient relative overflow-hidden rounded-3xl p-7 text-brand-on shadow-card sm:p-9">
           <img
             src={STOREFRONT_IMAGE_ASSETS.market}
@@ -248,6 +255,8 @@ export function HomePage() {
             </Link>
           </div>
         </div>
+        </>
+        )}
       </section>
 
       {/* Fresh groceries */}
@@ -341,6 +350,41 @@ export function HomePage() {
           ))}
         </div>
       </section>
+    </div>
+  );
+}
+
+function renderStorefrontOffers(promotions, banners) {
+  const promotionList = Array.isArray(promotions) ? promotions : [];
+  const bannerList = Array.isArray(banners) ? banners : [];
+  if (promotionList.length === 0 && bannerList.length === 0) {
+    return null;
+  }
+  return (
+    <div className="grid gap-4">
+      {promotionList.map((promotion) => (
+        <Card key={promotion.id} className="p-6">
+          <Badge tone="brand">{promotion.code || 'Promotion'}</Badge>
+          <h3 className="mt-3 text-lg font-extrabold text-ink">{promotion.title}</h3>
+          <p className="mt-1 text-sm text-ink-muted">{promotion.description || 'No description.'}</p>
+          <p className="mt-2 text-xs text-ink-muted">
+            {promotion.discountType === 'percentage'
+              ? `${promotion.value}% off`
+              : promotion.discountType === 'coupon'
+                ? `Coupon ${promotion.code}`
+                : `GHS off ${promotion.value}`}
+          </p>
+        </Card>
+      ))}
+      {bannerList.map((banner) => (
+        <Card key={banner.id} className="p-6">
+          <h3 className="text-lg font-extrabold text-ink">{banner.title}</h3>
+          <p className="mt-1 text-sm text-ink-muted">{banner.description || 'No description.'}</p>
+          {banner.destination && (
+            <p className="mt-2 text-xs text-ink-muted">Destination: {banner.destination}</p>
+          )}
+        </Card>
+      ))}
     </div>
   );
 }

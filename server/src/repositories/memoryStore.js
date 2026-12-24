@@ -1,4 +1,12 @@
-import { SAMPLE_PRODUCTS, SAMPLE_USERS, SAMPLE_ORDERS, INITIAL_THEME } from '../data/sampleData.js';
+import {
+  SAMPLE_PRODUCTS,
+  SAMPLE_USERS,
+  SAMPLE_ORDERS,
+  INITIAL_THEME,
+  SAMPLE_PROMOTIONS,
+  SAMPLE_BANNERS,
+  SAMPLE_STORE_SETTINGS
+} from '../data/sampleData.js';
 
 const clone = (value) => JSON.parse(JSON.stringify(value));
 
@@ -8,6 +16,11 @@ export const memoryStore = {
   users: clone(SAMPLE_USERS),
   orders: clone(SAMPLE_ORDERS),
   theme: clone(INITIAL_THEME),
+  promotions: clone(SAMPLE_PROMOTIONS),
+  banners: clone(SAMPLE_BANNERS),
+  storeSettings: clone(SAMPLE_STORE_SETTINGS),
+  inventoryMovements: [],
+  warehouseActivities: [],
   demoSessions: new Map(),
 
   reset() {
@@ -15,6 +28,11 @@ export const memoryStore = {
     this.users = clone(SAMPLE_USERS);
     this.orders = clone(SAMPLE_ORDERS);
     this.theme = clone(INITIAL_THEME);
+    this.promotions = clone(SAMPLE_PROMOTIONS);
+    this.banners = clone(SAMPLE_BANNERS);
+    this.storeSettings = clone(SAMPLE_STORE_SETTINGS);
+    this.inventoryMovements = [];
+    this.warehouseActivities = [];
     this.demoSessions.clear();
   }
 };

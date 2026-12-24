@@ -13,6 +13,15 @@ const orderItemSchema = new mongoose.Schema(
     quantity: { type: Number, required: true, min: 1 },
     unitPriceGhs: { type: Number, required: true, min: 0 },
     lineTotalGhs: { type: Number, required: true, min: 0 }
+    ,
+    sku: { type: String, default: '' },
+    image: { type: String, default: '' },
+    pickedQuantity: { type: Number, default: 0, min: 0 },
+    pickStatus: { type: String, enum: ['pending', 'picked', 'issue'], default: 'pending' },
+    issueType: { type: String, enum: ['', 'unavailable', 'damaged', 'short'], default: '' },
+    issueNote: { type: String, default: '' },
+    pickedAt: Date,
+    pickedBy: String
   },
   { _id: false }
 );
@@ -47,6 +56,35 @@ const orderSchema = new mongoose.Schema(
     },
     notes: { type: String, default: '' },
     isPrototype: { type: Boolean, default: true }
+    ,
+    warehouse: {
+      stage: {
+        type: String,
+        enum: ['new', 'picking', 'picked', 'packing', 'packed', 'ready_dispatch', 'ready_pickup', 'collected'],
+        default: 'new'
+      },
+      claimedBy: { type: String, default: '' },
+      claimedAt: Date,
+      pickingStartedAt: Date,
+      pickingCompletedAt: Date,
+      packingStartedAt: Date,
+      packedAt: Date,
+      readyAt: Date,
+      handedOverAt: Date,
+      pickupVerifiedBy: String,
+      pickupVerifiedAt: Date,
+      bags: [{
+        bagId: { type: String, required: true },
+        sequence: { type: Number, required: true },
+        status: { type: String, enum: ['open', 'packed'], default: 'open' },
+        items: [{
+          productId: String,
+          quantity: { type: Number, min: 0 }
+        }],
+        packedBy: String,
+        packedAt: Date
+      }]
+    }
   },
   { timestamps: true }
 );

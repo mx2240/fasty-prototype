@@ -125,6 +125,8 @@ export const createOrder = asyncHandler(async (req, res) => {
       productId: product.id,
       name: product.name,
       unit: product.unit,
+      sku: product.sku || '',
+      image: product.image || '',
       quantity,
       unitPriceGhs,
       lineTotalGhs: roundMoney(unitPriceGhs * quantity)

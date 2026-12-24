@@ -123,6 +123,12 @@ export function Header() {
             <Link to="/#theme-studio" className="hover:text-brand-dark">
               Theme Studio
             </Link>
+            <Link to="/admin" className="hover:text-brand-dark">
+              Admin
+            </Link>
+            <Link to="/warehouse" className="hover:text-brand-dark">
+              Warehouse
+            </Link>
             <Link to="/#roadmap" className="hover:text-brand-dark">
               Roadmap
             </Link>
