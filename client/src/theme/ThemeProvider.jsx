@@ -1,10 +1,29 @@
-import { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { DEFAULT_THEME_ID, THEME_PRESETS, getThemePreset } from '../../../shared/themePresets.js';
 import * as endpoints from '../api/endpoints.js';
 import { applyThemeToDocument } from './themeUtils.js';
 
 const ThemeContext = createContext(null);
 const SESSION_KEY = 'fasty.demoToken';
+
+export function requestDemoAccessKey(required, prompt = (message) => window.prompt(message)) {
+  if (!required) return '';
+  const accessKey = prompt('Enter the controlled demonstration access key')?.trim() || '';
+  if (!accessKey) throw new Error('A demonstration access key is required.');
+  return accessKey;
+}
+
+export async function loadDemoUsers({
+  enabled,
+  requiresAccessKey,
+  prompt,
+  getUsers = endpoints.getDemoUsers
+}) {
+  if (!enabled) return { users: [], accessKey: '' };
+  const accessKey = requestDemoAccessKey(requiresAccessKey, prompt);
+  const result = await getUsers(accessKey);
+  return { users: result.data || [], accessKey };
+}
 
 export function ThemeProvider({ children }) {
   const [activeThemeId, setActiveThemeId] = useState(DEFAULT_THEME_ID);
@@ -13,10 +32,13 @@ export function ThemeProvider({ children }) {
   const [demoUser, setDemoUser] = useState(null);
   const [demoToken, setDemoToken] = useState(() => sessionStorage.getItem(SESSION_KEY) || '');
   const [demoUsers, setDemoUsers] = useState([]);
+  // This key intentionally remains in React memory only. It is never persisted.
+  const [demoAccessKey, setDemoAccessKey] = useState('');
   const [demoAuthEnabled, setDemoAuthEnabled] = useState(true);
   const [demoAccessRequired, setDemoAccessRequired] = useState(false);
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState(null);
+  const bootstrapStarted = useRef(false);
 
   const visibleThemeId = previewThemeId || activeThemeId;
 
@@ -40,30 +62,42 @@ export function ThemeProvider({ children }) {
   }, []);
 
   useEffect(() => {
+    if (bootstrapStarted.current) return undefined;
+    bootstrapStarted.current = true;
+
     let cancelled = false;
 
     async function bootstrap() {
       setIsLoading(true);
       setError(null);
       try {
-        const [themeResult, demoConfig] = await Promise.all([
-          endpoints.getTheme(),
-          endpoints.getDemoConfig()
-        ]);
+        const demoConfig = await endpoints.getDemoConfig();
+        if (cancelled) return;
+
+        const themeResult = await endpoints.getTheme();
         if (cancelled) return;
 
         setActiveThemeId(themeResult.data.active.themeId);
         setPresets(themeResult.data.presets || Object.values(THEME_PRESETS));
         setDemoAuthEnabled(demoConfig.data.enabled !== false);
-        setDemoAccessRequired(Boolean(demoConfig.data.requiresAccessKey));
-        const usersResult = demoConfig.data.enabled === false
-          ? { data: [] }
-          : await endpoints.getDemoUsers();
+        const requiresAccessKey = Boolean(demoConfig.data.requiresAccessKey);
+        setDemoAccessRequired(requiresAccessKey);
+
+        const profileResult = await loadDemoUsers({
+          enabled: demoConfig.data.enabled !== false,
+          requiresAccessKey,
+          getUsers: endpoints.getDemoUsers
+        });
         if (cancelled) return;
-        setDemoUsers(usersResult.data || []);
+        setDemoAccessKey(profileResult.accessKey);
+        setDemoUsers(profileResult.users);
         await refreshSession(demoToken);
       } catch (err) {
-        if (!cancelled) setError(err.message);
+        if (!cancelled) {
+          setDemoAccessKey('');
+          setDemoUsers([]);
+          setError(err.message);
+        }
       } finally {
         if (!cancelled) setIsLoading(false);
       }
@@ -100,17 +134,17 @@ export function ThemeProvider({ children }) {
   );
 
   const loginAs = useCallback(async (email) => {
-    let accessKey = '';
-    if (demoAccessRequired) {
-      accessKey = window.prompt('Enter the controlled demonstration access key')?.trim() || '';
-      if (!accessKey) throw new Error('A demonstration access key is required.');
+    let accessKey = demoAccessKey;
+    if (demoAccessRequired && !accessKey) {
+      accessKey = requestDemoAccessKey(true);
+      setDemoAccessKey(accessKey);
     }
     const result = await endpoints.demoLogin(email, accessKey);
     sessionStorage.setItem(SESSION_KEY, result.data.demoToken);
     setDemoToken(result.data.demoToken);
     setDemoUser(result.data.user);
     return result.data.user;
-  }, [demoAccessRequired]);
+  }, [demoAccessKey, demoAccessRequired]);
 
   const logout = useCallback(async () => {
     if (demoToken) {
@@ -123,6 +157,7 @@ export function ThemeProvider({ children }) {
     sessionStorage.removeItem(SESSION_KEY);
     setDemoToken('');
     setDemoUser(null);
+    setDemoAccessKey('');
   }, [demoToken]);
 
   const value = useMemo(

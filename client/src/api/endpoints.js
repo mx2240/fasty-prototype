@@ -29,7 +29,8 @@ export const requestOrderCancellation = (orderNumber, body, token) =>
     demoToken: token
   });
 
-export const getDemoUsers = () => apiRequest('/auth/demo-users');
+export const getDemoUsers = (accessKey) =>
+  apiRequest('/auth/demo-users', { demoAccessKey: accessKey });
 
 export const getDemoConfig = () => apiRequest('/auth/demo-config');
 
