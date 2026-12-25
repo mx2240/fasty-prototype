@@ -1,6 +1,7 @@
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import * as api from '../api/endpoints.js';
+import { useApi } from '../hooks/useApi.js';
 import { useTheme } from '../theme/ThemeProvider.jsx';
 import { Badge } from '../components/ui/Badge.jsx';
 import { Button } from '../components/ui/Button.jsx';
@@ -11,18 +12,13 @@ import { Spinner } from '../components/ui/Spinner.jsx';
 const money = (value) => `GHS ${Number(value || 0).toFixed(2)}`;
 const stageName = (value) => String(value || '').replaceAll('_', ' ');
 function useLoad(loader, deps) {
-  const [state, setState] = useState({ data: null, error: '', loading: true });
-  const reload = async () => {
-    setState((current) => ({ ...current, loading: true, error: '' }));
-    try { const result = await loader(); setState({ data: result.data, error: '', loading: false }); }
-    catch (error) { setState({ data: null, error: error.message, loading: false }); }
+  const result = useApi(loader, deps, { pollInterval: 5000 });
+  return {
+    data: result.data,
+    error: result.error || '',
+    loading: result.isLoading,
+    reload: result.reload
   };
-  useEffect(() => {
-    reload();
-    const interval = window.setInterval(reload, 5000);
-    return () => window.clearInterval(interval);
-  }, deps); // eslint-disable-line react-hooks/exhaustive-deps
-  return { ...state, reload };
 }
 function PageTitle({ title, description }) { return <div><h1 className="text-3xl font-extrabold tracking-tight text-ink">{title}</h1><p className="mt-1.5 text-sm text-ink-muted">{description}</p></div>; }
 function ErrorState({ error }) { return error ? <Alert tone="error" title="Could not load warehouse data">{error}</Alert> : null; }

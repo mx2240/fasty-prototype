@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { describe, it } from 'node:test';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { createRequestGate } from '../src/hooks/useApi.js';
 
 describe('order synchronization safeguards', () => {
@@ -12,4 +15,13 @@ describe('order synchronization safeguards', () => {
     assert.equal(gate.start(), true);
   });
 
+  it('uses the shared quiet polling hook for warehouse and rider pages', () => {
+    const root = join(dirname(fileURLToPath(import.meta.url)), '..', 'src');
+    for (const page of ['warehouse/WarehousePages.jsx', 'rider/RiderPages.jsx']) {
+      const source = readFileSync(join(root, page), 'utf8');
+      assert.match(source, /useApi/);
+      assert.match(source, /pollInterval:\s*5000/);
+      assert.doesNotMatch(source, /setInterval/);
+    }
+  });
 });
