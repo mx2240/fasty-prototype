@@ -1,4 +1,4 @@
-import { useMemo } from 'react';
+import { useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
   ArrowRight,
@@ -25,6 +25,7 @@ import { Spinner } from '../components/ui/Spinner.jsx';
 import { CATEGORY_VISUALS, CURATED_SECTIONS, STOREFRONT_IMAGE_ASSETS } from '../config/storefront.js';
 import { useApi } from '../hooks/useApi.js';
 import { formatGhs } from '../utils/cartMath.js';
+import { resolveBannerLink } from '../utils/bannerValidation.js';
 
 const MODULES = [
   { title: 'Admin Dashboard', icon: LayoutDashboard, summary: 'Catalogue, theme, orders and business overview.', to: '/admin' },
@@ -367,9 +368,56 @@ export function HomePage() {
   );
 }
 
+function isStorefrontActive(item) {
+  if (!item || item.isActive === false) return false;
+  const now = Date.now();
+  const start = item.startDate ? new Date(item.startDate).getTime() : 0;
+  const end = item.endDate ? new Date(item.endDate).getTime() : Infinity;
+  return start <= now && end >= now;
+}
+
+function StorefrontBannerCard({ banner }) {
+  const [imageFailed, setImageFailed] = useState(false);
+  const link = resolveBannerLink(banner.destination);
+  const imageSrc = banner.image && !imageFailed ? banner.image : STOREFRONT_IMAGE_ASSETS.market;
+  const ctaLabel = banner.ctaText || 'Explore this sample offer';
+
+  return (
+    <Card className="relative overflow-hidden bg-brand-soft p-6">
+      <img
+        src={imageSrc}
+        alt=""
+        loading="lazy"
+        decoding="async"
+        onError={() => setImageFailed(true)}
+        className="absolute inset-0 h-full w-full object-cover opacity-15"
+      />
+      <div className="relative">
+        <Badge tone="brand">Sample banner</Badge>
+        <h3 className="mt-3 text-lg font-extrabold text-ink">{banner.title}</h3>
+        <p className="mt-1 text-sm text-ink-muted">{banner.description || 'No description.'}</p>
+        {link && (link.kind === 'internal' ? (
+          <Link to={link.href} className="mt-4 inline-flex text-xs font-bold text-brand-dark hover:text-brand">
+            {ctaLabel} <ArrowRight className="ml-1 h-3.5 w-3.5" aria-hidden="true" />
+          </Link>
+        ) : (
+          <a
+            href={link.href}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="mt-4 inline-flex text-xs font-bold text-brand-dark hover:text-brand"
+          >
+            {ctaLabel} <ArrowRight className="ml-1 h-3.5 w-3.5" aria-hidden="true" />
+          </a>
+        ))}
+      </div>
+    </Card>
+  );
+}
+
 function renderStorefrontOffers(promotions, banners) {
-  const promotionList = Array.isArray(promotions) ? promotions : [];
-  const bannerList = Array.isArray(banners) ? banners : [];
+  const promotionList = (Array.isArray(promotions) ? promotions : []).filter(isStorefrontActive);
+  const bannerList = (Array.isArray(banners) ? banners : []).filter(isStorefrontActive);
   if (promotionList.length === 0 && bannerList.length === 0) {
     return null;
   }
@@ -383,32 +431,14 @@ function renderStorefrontOffers(promotions, banners) {
           <p className="mt-2 text-xs text-ink-muted">
             {promotion.discountType === 'percentage'
               ? `${promotion.value}% off`
-              : promotion.discountType === 'coupon'
-                ? `Coupon ${promotion.code}`
+              : promotion.code
+                ? `Use code ${promotion.code} at checkout for ${formatGhs(promotion.value)} off`
                 : `GHS off ${promotion.value}`}
           </p>
         </Card>
       ))}
       {bannerList.map((banner) => (
-        <Card key={banner.id} className="relative overflow-hidden bg-brand-soft p-6">
-          <img
-            src={STOREFRONT_IMAGE_ASSETS.market}
-            alt=""
-            loading="lazy"
-            decoding="async"
-            className="absolute inset-0 h-full w-full object-cover opacity-15"
-          />
-          <div className="relative">
-            <Badge tone="brand">Sample banner</Badge>
-            <h3 className="mt-3 text-lg font-extrabold text-ink">{banner.title}</h3>
-            <p className="mt-1 text-sm text-ink-muted">{banner.description || 'No description.'}</p>
-            {banner.destination && (
-              <Link to={banner.destination} className="mt-4 inline-flex text-xs font-bold text-brand-dark hover:text-brand">
-                Explore this sample offer <ArrowRight className="ml-1 h-3.5 w-3.5" aria-hidden="true" />
-              </Link>
-            )}
-          </div>
-        </Card>
+        <StorefrontBannerCard key={banner.id} banner={banner} />
       ))}
     </div>
   );

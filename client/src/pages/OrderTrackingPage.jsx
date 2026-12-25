@@ -183,6 +183,20 @@ export function OrderTrackingPage() {
         </Card>
       )}
 
+      {order.fulfilmentMethod === 'pickup'
+        && order.warehouse?.stage === 'ready_pickup'
+        && order.warehouse?.pickupPin
+        && !order.warehouse?.pickupPinUsedAt && (
+        <Card className="border-brand/30 bg-brand-soft p-6">
+          <SectionHeading
+            eyebrow="Simulated prototype verification"
+            title="Your pickup PIN"
+            description="Show this demo PIN to warehouse staff when collecting your order. It is hidden after successful verification."
+          />
+          <p className="mt-4 text-4xl font-extrabold tracking-[0.3em] text-brand">{order.warehouse.pickupPin}</p>
+        </Card>
+      )}
+
       <OrderDetails order={order} />
 
       <Card className="border-surface-border p-6">

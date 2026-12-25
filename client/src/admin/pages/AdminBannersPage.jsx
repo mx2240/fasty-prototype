@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { Pencil, Plus, Power } from 'lucide-react';
-import { listBanners, toggleBanner } from '../../api/endpoints.js';
+import { listBanners, updateBanner } from '../../api/endpoints.js';
 import { useApi } from '../../hooks/useApi.js';
 import { useTheme } from '../../theme/ThemeProvider.jsx';
 import { Alert } from '../../components/ui/Alert.jsx';
@@ -13,15 +13,21 @@ import { Spinner } from '../../components/ui/Spinner.jsx';
 export function AdminBannersPage() {
   const { demoToken } = useTheme();
   const [actionError, setActionError] = useState('');
+  const [pendingIds, setPendingIds] = useState([]);
   const bannersResult = useApi(() => listBanners(demoToken), [demoToken]);
 
-  const toggle = async (id) => {
+  const toggle = async (id, currentIsActive) => {
+    if (pendingIds.includes(id)) return;
+    setPendingIds((current) => [...current, id]);
     setActionError('');
     try {
-      await toggleBanner(id, demoToken);
+      // Explicit target state avoids double-toggling if a request is retried.
+      await updateBanner(id, { isActive: !currentIsActive }, demoToken);
       await bannersResult.reload();
     } catch (err) {
       setActionError(err.message);
+    } finally {
+      setPendingIds((current) => current.filter((item) => item !== id));
     }
   };
 
@@ -84,7 +90,12 @@ export function AdminBannersPage() {
                     </td>
                     <td className="px-4 py-3">
                       <div className="flex flex-wrap justify-end gap-2">
-                        <Button size="sm" variant="outline" onClick={() => toggle(banner.id)}>
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          disabled={pendingIds.includes(banner.id)}
+                          onClick={() => toggle(banner.id, banner.isActive === true)}
+                        >
                           <Power className="h-3.5 w-3.5" aria-hidden="true" />
                           {banner.isActive ? 'Deactivate' : 'Activate'}
                         </Button>

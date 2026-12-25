@@ -8,12 +8,15 @@ import {
   getOrder,
   orderParamsSchema,
   requestCancellation,
-  cancelOrderSchema
+  cancelOrderSchema,
+  validatePromo,
+  validatePromoSchema
 } from '../controllers/orderController.js';
 
 const router = Router();
 
 router.get('/config', getCheckoutConfig);
+router.post('/promo/validate', validate(validatePromoSchema), validatePromo);
 router.post('/', validate(createOrderSchema), createOrder);
 router.get('/:orderNumber', optionalAuth, validate(orderParamsSchema), getOrder);
 router.post('/:orderNumber/cancel', requireRole('customer'), validate(cancelOrderSchema), requestCancellation);

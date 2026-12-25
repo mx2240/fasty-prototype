@@ -69,6 +69,14 @@ export function OrderDetails({ order }) {
             <dt className="text-ink-muted">Subtotal</dt>
             <dd className="font-bold tabular-nums text-ink">{formatGhs(order.subtotalGhs)}</dd>
           </div>
+          {Number(order.discountGhs) > 0 && (
+            <div className="flex items-center justify-between">
+              <dt className="text-ink-muted">
+                Promo discount{order.promotion?.code ? ` (${order.promotion.code})` : ''}
+              </dt>
+              <dd className="font-bold tabular-nums text-emerald-700">-{formatGhs(order.discountGhs)}</dd>
+            </div>
+          )}
           <div className="flex items-center justify-between">
             <dt className="text-ink-muted">Delivery fee (demo)</dt>
             <dd className="font-bold tabular-nums text-ink">{formatGhs(order.deliveryFeeGhs)}</dd>

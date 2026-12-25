@@ -97,6 +97,15 @@ export const orderListQuerySchema = z.object({
 
 /* -------------------------------- promotions ------------------------------- */
 
+const promotionCodeSchema = z.preprocess(
+  (value) => {
+    if (typeof value !== 'string') return value;
+    const trimmed = value.trim().toUpperCase();
+    return trimmed === '' ? undefined : trimmed;
+  },
+  z.string().regex(/^[A-Z0-9_-]+$/, 'Code may only contain A-Z, 0-9, _ and -').optional()
+);
+
 const promotionSemanticCheck = (data, ctx) => {
   if (data.discountType === 'coupon' && !data.code) {
     ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['code'], message: 'Coupon promotion requires a code' });
@@ -104,17 +113,21 @@ const promotionSemanticCheck = (data, ctx) => {
   if (data.discountType === 'percentage' && data.value > 100) {
     ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['value'], message: 'Percentage discount cannot exceed 100' });
   }
+  if (data.startDate instanceof Date && data.endDate instanceof Date && data.endDate < data.startDate) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['endDate'], message: 'End date must be on or after the start date' });
+  }
 };
 
 const promotionFields = z.object({
-  code: z.string().trim().regex(/^[A-Z0-9_-]+$/, 'Code may only contain A-Z, 0-9, _ and -').optional(),
+  code: promotionCodeSchema,
   title: z.string().trim().min(1).max(120),
   description: z.string().trim().max(500).default(''),
   discountType: z.enum(['fixed', 'percentage', 'coupon']),
   value: z.number().min(0),
   minOrderValueGhs: z.number().min(0).default(0),
-  categories: z.array(z.string()).default([]),
-  productIds: z.array(z.string()).default([]),
+  usageLimit: z.number().int().min(1).nullable().optional(),
+  categories: z.array(z.string().trim().min(1)).default([]),
+  productIds: z.array(z.string().trim().min(1)).default([]),
   startDate: z.coerce.date(),
   endDate: z.coerce.date(),
   isActive: z.boolean().default(false)
@@ -124,20 +137,31 @@ export const promotionCreateSchema = z.object({ body: promotionFields.superRefin
 
 const promotionUpdateFields = z
   .object({
-    code: z.string().trim().regex(/^[A-Z0-9_-]+$/, 'Code may only contain A-Z, 0-9, _ and -').optional(),
+    code: promotionCodeSchema,
     title: z.string().trim().min(1).max(120).optional(),
     description: z.string().trim().max(500).optional(),
     discountType: z.enum(['fixed', 'percentage', 'coupon']).optional(),
     value: z.number().min(0).optional(),
     minOrderValueGhs: z.number().min(0).optional(),
-    categories: z.array(z.string()).optional(),
-    productIds: z.array(z.string()).optional(),
+    usageLimit: z.number().int().min(1).nullable().optional(),
+    categories: z.array(z.string().trim().min(1)).optional(),
+    productIds: z.array(z.string().trim().min(1)).optional(),
     startDate: z.coerce.date().optional(),
     endDate: z.coerce.date().optional(),
     isActive: z.boolean().optional()
   })
   .refine((data) => Object.keys(data).length > 0, { message: 'At least one field is required' })
-  .superRefine(promotionSemanticCheck);
+  .superRefine((data, ctx) => {
+    if (data.discountType === 'coupon' && data.code === undefined) {
+      // Code may be omitted on partial update when existing record already has one.
+    }
+    if (data.discountType === 'percentage' && typeof data.value === 'number' && data.value > 100) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['value'], message: 'Percentage discount cannot exceed 100' });
+    }
+    if (data.startDate instanceof Date && data.endDate instanceof Date && data.endDate < data.startDate) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['endDate'], message: 'End date must be on or after the start date' });
+    }
+  });
 
 export const promotionUpdateSchema = z.object({ body: promotionUpdateFields });
 
@@ -152,16 +176,67 @@ export const promotionIdPatchSchema = z.object({
 
 /* --------------------------------- banners --------------------------------- */
 
+const bannerDestinationSchema = z.preprocess(
+  (value) => (typeof value === 'string' ? value.trim() : value),
+  z.string().max(200).default('').superRefine((value, ctx) => {
+    if (!value) return;
+    if (value.startsWith('/')) {
+      if (value.startsWith('//')) {
+        ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'Destination must be a valid internal path or https URL' });
+      }
+      return;
+    }
+    try {
+      const url = new URL(value);
+      if (!['http:', 'https:'].includes(url.protocol)) {
+        ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'Destination must use http or https' });
+      }
+    } catch {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'Destination must be a valid internal path or https URL' });
+    }
+  })
+);
+
+const DATA_IMAGE_RE = /^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/;
+
+const bannerImageSchema = z.preprocess(
+  (value) => (typeof value === 'string' ? value.trim() : value),
+  z.string().max(400_000, 'Image is too large').default('').superRefine((value, ctx) => {
+    if (!value) return;
+    if (value.startsWith('data:')) {
+      if (!DATA_IMAGE_RE.test(value)) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: 'Uploaded image must be a PNG, JPEG or WebP data URL'
+        });
+      }
+      return;
+    }
+    try {
+      const url = new URL(value);
+      if (!['http:', 'https:'].includes(url.protocol)) {
+        ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'Image URL must start with http:// or https://' });
+      }
+    } catch {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'Enter a valid image URL (http or https)' });
+    }
+  })
+);
+
 const bannerFields = z.object({
   title: z.string().trim().min(1).max(120),
   description: z.string().trim().max(500).default(''),
-  image: z.string().trim().max(500).default(''),
+  image: bannerImageSchema,
   ctaText: z.string().trim().max(80).default(''),
-  destination: z.string().trim().max(200).default(''),
+  destination: bannerDestinationSchema,
   startDate: z.coerce.date(),
   endDate: z.coerce.date(),
   isActive: z.boolean().default(false),
   order: z.number().int().min(0).default(0)
+}).superRefine((data, ctx) => {
+  if (data.endDate < data.startDate) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['endDate'], message: 'End date must be on or after the start date' });
+  }
 });
 
 export const bannerCreateSchema = z.object({ body: bannerFields });
@@ -170,15 +245,20 @@ const bannerUpdateFields = z
   .object({
     title: z.string().trim().min(1).max(120).optional(),
     description: z.string().trim().max(500).optional(),
-    image: z.string().trim().max(500).optional(),
+    image: bannerImageSchema.optional(),
     ctaText: z.string().trim().max(80).optional(),
-    destination: z.string().trim().max(200).optional(),
+    destination: bannerDestinationSchema.optional(),
     startDate: z.coerce.date().optional(),
     endDate: z.coerce.date().optional(),
     isActive: z.boolean().optional(),
     order: z.number().int().min(0).optional()
   })
-  .refine((data) => Object.keys(data).length > 0, { message: 'At least one field is required' });
+  .refine((data) => Object.keys(data).length > 0, { message: 'At least one field is required' })
+  .superRefine((data, ctx) => {
+    if (data.startDate instanceof Date && data.endDate instanceof Date && data.endDate < data.startDate) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['endDate'], message: 'End date must be on or after the start date' });
+    }
+  });
 
 export const bannerUpdateSchema = z.object({ body: bannerUpdateFields });
 

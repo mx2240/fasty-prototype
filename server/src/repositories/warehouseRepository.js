@@ -1,3 +1,4 @@
+import { randomInt, timingSafeEqual } from 'node:crypto';
 import { env } from '../config/env.js';
 import { Order } from '../models/Order.js';
 import { WarehouseActivity } from '../models/WarehouseActivity.js';
@@ -15,6 +16,8 @@ const normalize = (doc) => {
     claimedBy: '',
     ...(order.warehouse || {})
   };
+  // Pickup PINs are only ever returned through the owning customer's tracking endpoint.
+  delete order.warehouse.pickupPin;
   order.items = (order.items || []).map((item) => ({
     ...item,
     pickedQuantity: Number(item.pickedQuantity || 0),
@@ -24,6 +27,28 @@ const normalize = (doc) => {
   }));
   return order;
 };
+
+const generatedPin = () => String(randomInt(100000, 1000000));
+const pinsMatch = (expected, submitted) => {
+  if (typeof expected !== 'string' || typeof submitted !== 'string') return false;
+  const expectedBuffer = Buffer.from(expected);
+  const submittedBuffer = Buffer.from(submitted);
+  return expectedBuffer.length === submittedBuffer.length
+    && timingSafeEqual(expectedBuffer, submittedBuffer);
+};
+
+async function generateUniquePickupPin() {
+  for (let attempt = 0; attempt < 25; attempt += 1) {
+    const candidate = generatedPin();
+    const exists = env.dbMode === 'mongodb'
+      ? await Order.exists({ fulfilmentMethod: 'pickup', 'warehouse.pickupPin': candidate })
+      : memoryStore.orders.some(
+        (order) => order.fulfilmentMethod === 'pickup' && order.warehouse?.pickupPin === candidate
+      );
+    if (!exists) return candidate;
+  }
+  throw conflict('Could not generate a unique pickup PIN. Please try again.');
+}
 
 const stageLabel = (stage) => ({
   new: 'Incoming',
@@ -269,28 +294,151 @@ export const warehouseRepository = {
       if (assigned !== item.pickedQuantity) throw badRequest(`All picked ${item.name} must be assigned to bags`);
     }
     const stage = order.fulfilmentMethod === 'pickup' ? 'ready_pickup' : 'ready_dispatch';
-    const updated = await this.save(orderNumber, { 'warehouse.stage': stage, 'warehouse.packedAt': new Date(), 'warehouse.readyAt': new Date() });
+    const readyAt = new Date();
+    const patch = {
+      'warehouse.stage': stage,
+      'warehouse.packedAt': readyAt,
+      'warehouse.readyAt': readyAt
+    };
+    if (order.fulfilmentMethod === 'pickup') {
+      // Generated exactly once when the order becomes ready for collection.
+      patch['warehouse.pickupPin'] = await generateUniquePickupPin();
+      patch['warehouse.pickupPinGeneratedAt'] = readyAt;
+      patch['warehouse.pickupPinUsedAt'] = null;
+    }
+    const updated = await this.save(orderNumber, patch);
     await this.activity({ orderNumber, type: 'order_ready', message: `${user.name} marked the order ${stageLabel(stage).toLowerCase()}`, user });
     return updated;
   },
 
   async pickup(orderNumber, verification, user) {
-    const order = await this.getOrder(orderNumber);
-    if (!order) throw notFound('Order not found');
-    rejectCancelled(order);
-    if (order.warehouse.stage !== 'ready_pickup') throw badRequest('Order is not ready for customer pickup');
-    if (!verification.trim()) throw badRequest('Pickup verification is required');
-    if (!order.inventoryCommittedAt && order.inventoryReservedAt) {
-      await inventoryRepository.commit(order.items);
+    const submittedPin = typeof verification === 'string' ? verification.trim() : '';
+    if (!submittedPin) throw badRequest('Customer pickup PIN is required');
+
+    if (env.dbMode === 'mongodb') {
+      const current = await this.getOrder(orderNumber);
+      if (!current) throw notFound('Order not found');
+      rejectCancelled(current);
+      if (current.fulfilmentMethod !== 'pickup') {
+        throw badRequest('Pickup verification is only available for pickup orders');
+      }
+      if (
+        current.warehouse.stage === 'collected'
+        || current.status === 'delivered'
+        || current.warehouse.pickupVerifiedAt
+        || current.warehouse.pickupPinUsedAt
+      ) {
+        throw badRequest('This customer pickup has already been verified');
+      }
+      if (current.warehouse.stage !== 'ready_pickup') {
+        throw badRequest('Order is not ready for customer pickup');
+      }
+
+      const verifiedAt = new Date();
+      const updatedDoc = await Order.findOneAndUpdate(
+        {
+          orderNumber,
+          fulfilmentMethod: 'pickup',
+          status: { $nin: ['cancelled', 'delivered'] },
+          'warehouse.stage': 'ready_pickup',
+          'warehouse.pickupPin': submittedPin,
+          'warehouse.pickupPinUsedAt': null,
+          'warehouse.pickupVerifiedAt': null
+        },
+        {
+          $set: {
+            status: 'delivered',
+            'warehouse.stage': 'collected',
+            'warehouse.pickupVerifiedBy': user.id,
+            'warehouse.pickupVerifiedAt': verifiedAt,
+            'warehouse.pickupPinUsedAt': verifiedAt,
+            'warehouse.pickupPin': '',
+            inventoryCommittedAt: verifiedAt
+          }
+        },
+        { new: true, runValidators: true }
+      ).lean();
+      if (!updatedDoc) {
+        const latest = await this.getOrder(orderNumber);
+        if (!latest) throw notFound('Order not found');
+        rejectCancelled(latest);
+        if (latest.fulfilmentMethod !== 'pickup') {
+          throw badRequest('Pickup verification is only available for pickup orders');
+        }
+        if (
+          latest.warehouse.stage === 'collected'
+          || latest.status === 'delivered'
+          || latest.warehouse.pickupVerifiedAt
+          || latest.warehouse.pickupPinUsedAt
+        ) {
+          throw badRequest('This customer pickup has already been verified');
+        }
+        if (latest.warehouse.stage !== 'ready_pickup') {
+          throw badRequest('Order is not ready for customer pickup');
+        }
+        throw badRequest('The customer pickup PIN is incorrect');
+      }
+      if (!current.inventoryCommittedAt && current.inventoryReservedAt) {
+        await inventoryRepository.commit(current.items);
+      }
+      const updated = normalize(updatedDoc);
+      await this.activity({
+        orderNumber,
+        type: 'pickup_completed',
+        message: `${user.name} completed customer pickup verification`,
+        user
+      });
+      return updated;
     }
-    const updated = await this.save(orderNumber, {
-      'warehouse.stage': 'collected',
-      'warehouse.pickupVerifiedBy': user.id,
-      'warehouse.pickupVerifiedAt': new Date(),
-      status: 'delivered',
-      inventoryCommittedAt: new Date()
+
+    // Memory mode: validate and mutate synchronously so concurrent requests cannot both win.
+    const record = memoryStore.orders.find((order) => order.orderNumber === orderNumber);
+    if (!record) throw notFound('Order not found');
+    const current = normalize(record);
+    rejectCancelled(current);
+    if (current.fulfilmentMethod !== 'pickup') {
+      throw badRequest('Pickup verification is only available for pickup orders');
+    }
+    if (
+      current.warehouse.stage === 'collected'
+      || current.status === 'delivered'
+      || current.warehouse.pickupVerifiedAt
+      || current.warehouse.pickupPinUsedAt
+    ) {
+      throw badRequest('This customer pickup has already been verified');
+    }
+    if (current.warehouse.stage !== 'ready_pickup') {
+      throw badRequest('Order is not ready for customer pickup');
+    }
+    const storedPin = record.warehouse?.pickupPin || '';
+    if (!storedPin || !pinsMatch(storedPin, submittedPin)) {
+      throw badRequest('The customer pickup PIN is incorrect');
+    }
+
+    const verifiedAt = new Date();
+    const verifiedAtIso = verifiedAt.toISOString();
+    record.warehouse = {
+      ...record.warehouse,
+      stage: 'collected',
+      pickupVerifiedBy: user.id,
+      pickupVerifiedAt: verifiedAtIso,
+      pickupPinUsedAt: verifiedAtIso,
+      pickupPin: ''
+    };
+    record.status = 'delivered';
+    record.inventoryCommittedAt = verifiedAtIso;
+    record.updatedAt = verifiedAtIso;
+    const shouldCommitInventory = !current.inventoryCommittedAt && Boolean(current.inventoryReservedAt);
+    const updated = normalize(record);
+    if (shouldCommitInventory) {
+      await inventoryRepository.commit(updated.items);
+    }
+    await this.activity({
+      orderNumber,
+      type: 'pickup_completed',
+      message: `${user.name} completed customer pickup verification`,
+      user
     });
-    await this.activity({ orderNumber, type: 'pickup_completed', message: `${user.name} completed simulated customer pickup`, user });
     return updated;
   },
 

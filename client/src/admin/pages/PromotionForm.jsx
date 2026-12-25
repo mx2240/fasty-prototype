@@ -8,6 +8,7 @@ import { Alert } from '../../components/ui/Alert.jsx';
 import { Button } from '../../components/ui/Button.jsx';
 import { Card } from '../../components/ui/Card.jsx';
 import { Spinner } from '../../components/ui/Spinner.jsx';
+import { buildPromotionPayload, validatePromotionForm } from '../../utils/promotionValidation.js';
 
 const EMPTY_FORM = {
   code: '',
@@ -16,6 +17,7 @@ const EMPTY_FORM = {
   discountType: 'fixed',
   value: '',
   minOrderValueGhs: '',
+  usageLimit: '',
   categories: '',
   productIds: '',
   startDate: '',
@@ -45,6 +47,7 @@ export function PromotionForm() {
         discountType: promotionResult.data.discountType || 'fixed',
         value: String(promotionResult.data.value ?? ''),
         minOrderValueGhs: String(promotionResult.data.minOrderValueGhs ?? ''),
+        usageLimit: promotionResult.data.usageLimit ? String(promotionResult.data.usageLimit) : '',
         categories: (promotionResult.data.categories || []).join(', '),
         productIds: (promotionResult.data.productIds || []).join(', '),
         startDate: promotionResult.data.startDate ? String(promotionResult.data.startDate).slice(0, 10) : '',
@@ -59,47 +62,16 @@ export function PromotionForm() {
     setErrors((current) => ({ ...current, [field]: undefined }));
   };
 
-  const validate = () => {
-    const nextErrors = {};
-    if (!form.title.trim()) nextErrors.title = 'Enter a promotion title.';
-    if (!form.code.trim() && form.discountType === 'coupon') {
-      nextErrors.code = 'Coupon promotions require a code.';
-    }
-    const value = Number(form.value);
-    if (form.value.trim() === '' || !Number.isFinite(value) || value < 0) {
-      nextErrors.value = 'Enter a valid value (0 or more).';
-    } else if (form.discountType === 'percentage' && value > 100) {
-      nextErrors.value = 'Percentage value must be 100 or less.';
-    }
-    const minOrder = Number(form.minOrderValueGhs);
-    if (form.minOrderValueGhs.trim() !== '' && (!Number.isFinite(minOrder) || minOrder < 0)) {
-      nextErrors.minOrderValueGhs = 'Enter a valid minimum order value.';
-    }
-    return nextErrors;
-  };
-
   const handleSubmit = async (event) => {
     event.preventDefault();
     setActionError('');
-    const nextErrors = validate();
+    const nextErrors = validatePromotionForm(form);
     setErrors(nextErrors);
     if (Object.keys(nextErrors).length > 0) return;
 
     setIsSubmitting(true);
     try {
-      const payload = {
-        code: form.code.trim() || undefined,
-        title: form.title.trim(),
-        description: form.description,
-        discountType: form.discountType,
-        value: Number(form.value),
-        minOrderValueGhs: form.minOrderValueGhs.trim() === '' ? 0 : Number(form.minOrderValueGhs),
-        categories: form.categories.split(',').map((item) => item.trim()).filter(Boolean),
-        productIds: form.productIds.split(',').map((item) => item.trim()).filter(Boolean),
-        startDate: form.startDate || undefined,
-        endDate: form.endDate || undefined,
-        isActive: form.isActive
-      };
+      const payload = buildPromotionPayload(form, isEdit);
       if (isEdit) {
         await updatePromotion(id, payload, demoToken);
       } else {
@@ -107,7 +79,10 @@ export function PromotionForm() {
       }
       navigate('/admin/promotions');
     } catch (err) {
-      setActionError(err.message);
+      const details = Array.isArray(err.details)
+        ? ` (${err.details.map((item) => item.message || JSON.stringify(item)).join('; ')})`
+        : err.details ? ` (${err.details})` : '';
+      setActionError(`${err.message}${details}`);
     } finally {
       setIsSubmitting(false);
     }
@@ -221,6 +196,22 @@ export function PromotionForm() {
               {errors.minOrderValueGhs && <p className="mt-1 text-xs text-rose-700">{errors.minOrderValueGhs}</p>}
             </div>
             <div>
+              <label htmlFor="promotion-usage-limit" className="mb-1.5 block text-xs font-bold text-ink">
+                Usage limit <span className="font-medium text-ink-muted">(optional)</span>
+              </label>
+              <input
+                id="promotion-usage-limit"
+                type="number"
+                min="1"
+                step="1"
+                value={form.usageLimit}
+                onChange={(event) => updateField('usageLimit', event.target.value)}
+                placeholder="Unlimited"
+                className="h-11 w-full rounded-xl border border-surface-border bg-surface-alt px-3 text-sm font-semibold text-ink focus:border-brand focus:bg-surface-card"
+              />
+              {errors.usageLimit && <p className="mt-1 text-xs text-rose-700">{errors.usageLimit}</p>}
+            </div>
+            <div>
               <label htmlFor="promotion-categories" className="mb-1.5 block text-xs font-bold text-ink">
                 Eligible categories (comma separated)
               </label>
@@ -255,6 +246,7 @@ export function PromotionForm() {
                 onChange={(event) => updateField('startDate', event.target.value)}
                 className="h-11 w-full rounded-xl border border-surface-border bg-surface-alt px-3 text-sm font-semibold text-ink focus:border-brand focus:bg-surface-card"
               />
+              {errors.startDate && <p className="mt-1 text-xs text-rose-700">{errors.startDate}</p>}
             </div>
             <div>
               <label htmlFor="promotion-end" className="mb-1.5 block text-xs font-bold text-ink">
@@ -267,6 +259,7 @@ export function PromotionForm() {
                 onChange={(event) => updateField('endDate', event.target.value)}
                 className="h-11 w-full rounded-xl border border-surface-border bg-surface-alt px-3 text-sm font-semibold text-ink focus:border-brand focus:bg-surface-card"
               />
+              {errors.endDate && <p className="mt-1 text-xs text-rose-700">{errors.endDate}</p>}
             </div>
             <div className="sm:col-span-2">
               <label className="flex items-center gap-2 text-sm font-semibold text-ink">

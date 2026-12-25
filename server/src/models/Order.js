@@ -54,6 +54,15 @@ const orderSchema = new mongoose.Schema(
       reference: { type: String, default: '' },
       simulated: { type: Boolean, default: true }
     },
+    promotion: {
+      promotionId: { type: String, default: '' },
+      code: { type: String, default: '' },
+      title: { type: String, default: '' },
+      discountType: { type: String, default: '' },
+      value: { type: Number, default: 0 },
+      discountAmountGhs: { type: Number, default: 0, min: 0 }
+    },
+    discountGhs: { type: Number, default: 0, min: 0 },
     notes: { type: String, default: '' },
      isPrototype: { type: Boolean, default: true }
     ,
@@ -84,6 +93,9 @@ const orderSchema = new mongoose.Schema(
       packedAt: Date,
       readyAt: Date,
       handedOverAt: Date,
+      pickupPin: { type: String, default: '', select: false },
+      pickupPinGeneratedAt: Date,
+      pickupPinUsedAt: Date,
       pickupVerifiedBy: String,
       pickupVerifiedAt: Date,
       bags: [{
@@ -117,6 +129,16 @@ const orderSchema = new mongoose.Schema(
     }
   },
   { timestamps: true }
+);
+
+// Active pickup PINs must remain unique across orders while cleared PINs are excluded.
+orderSchema.index(
+  { 'warehouse.pickupPin': 1 },
+  {
+    unique: true,
+    partialFilterExpression: { 'warehouse.pickupPin': { $gt: '' } },
+    name: 'unique_active_pickup_pin'
+  }
 );
 
 export const Order = mongoose.model('Order', orderSchema);

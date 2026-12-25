@@ -3,10 +3,15 @@ import { Order } from '../models/Order.js';
 import { memoryStore } from './memoryStore.js';
 import { notFound } from '../utils/ApiError.js';
 
-const normalize = (doc) => {
+const normalize = (doc, { includePickupPin = false } = {}) => {
   const obj = typeof doc.toObject === 'function' ? doc.toObject() : { ...doc };
   const { _id, __v, ...rest } = obj;
-  return { ...rest, id: String(_id ?? obj.id ?? obj.orderNumber) };
+  const order = { ...rest, id: String(_id ?? obj.id ?? obj.orderNumber) };
+  if (!includePickupPin && order.warehouse && typeof order.warehouse === 'object') {
+    const { pickupPin: _pickupPin, ...warehouse } = order.warehouse;
+    order.warehouse = warehouse;
+  }
+  return order;
 };
 
 export const orderRepository = {
@@ -25,13 +30,15 @@ export const orderRepository = {
     return normalize(record);
   },
 
-  async findByOrderNumber(orderNumber) {
+  async findByOrderNumber(orderNumber, { includePickupPin = false } = {}) {
     if (env.dbMode === 'mongodb') {
-      const doc = await Order.findOne({ orderNumber }).lean();
-      return doc ? normalize(doc) : null;
+      const query = Order.findOne({ orderNumber });
+      if (includePickupPin) query.select('+warehouse.pickupPin');
+      const doc = await query.lean();
+      return doc ? normalize(doc, { includePickupPin }) : null;
     }
     const record = memoryStore.orders.find((o) => o.orderNumber === orderNumber);
-    return record ? normalize(record) : null;
+    return record ? normalize(record, { includePickupPin }) : null;
   },
 
   async list() {

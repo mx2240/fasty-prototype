@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { Pencil, Plus, Power, Tags } from 'lucide-react';
-import { listPromotions, togglePromotion } from '../../api/endpoints.js';
+import { listPromotions, updatePromotion } from '../../api/endpoints.js';
 import { useApi } from '../../hooks/useApi.js';
 import { useTheme } from '../../theme/ThemeProvider.jsx';
 import { Alert } from '../../components/ui/Alert.jsx';
@@ -19,15 +19,20 @@ const DISCOUNT_TYPE_LABELS = {
 export function AdminPromotionsPage() {
   const { demoToken } = useTheme();
   const [actionError, setActionError] = useState('');
+  const [pendingIds, setPendingIds] = useState([]);
   const promotionsResult = useApi(() => listPromotions(demoToken), [demoToken]);
 
-  const toggle = async (id) => {
+  const toggle = async (id, currentIsActive) => {
+    if (pendingIds.includes(id)) return;
+    setPendingIds((current) => [...current, id]);
     setActionError('');
     try {
-      await togglePromotion(id, demoToken);
+      await updatePromotion(id, { isActive: !currentIsActive }, demoToken);
       await promotionsResult.reload();
     } catch (err) {
       setActionError(err.message);
+    } finally {
+      setPendingIds((current) => current.filter((item) => item !== id));
     }
   };
 
@@ -96,7 +101,12 @@ export function AdminPromotionsPage() {
                     </td>
                     <td className="px-4 py-3">
                       <div className="flex flex-wrap justify-end gap-2">
-                        <Button size="sm" variant="outline" onClick={() => toggle(promotion.id)}>
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          disabled={pendingIds.includes(promotion.id)}
+                          onClick={() => toggle(promotion.id, promotion.isActive === true)}
+                        >
                           <Power className="h-3.5 w-3.5" aria-hidden="true" />
                           {promotion.isActive ? 'Deactivate' : 'Activate'}
                         </Button>

@@ -13,6 +13,7 @@ import {
   Truck
 } from 'lucide-react';
 import { createOrder, getCheckoutConfig } from '../api/endpoints.js';
+import { PromoCodeForm } from '../components/cart/PromoCodeForm.jsx';
 import { Alert } from '../components/ui/Alert.jsx';
 import { Badge } from '../components/ui/Badge.jsx';
 import { Button } from '../components/ui/Button.jsx';
@@ -44,7 +45,9 @@ export function CheckoutPage() {
     deliveryArea,
     setDeliveryArea,
     subtotalGhs,
-    clearCart
+    clearCart,
+    appliedPromo,
+    setAppliedPromo
   } = useCart();
 
   const [config, setConfig] = useState(null);
@@ -63,37 +66,11 @@ export function CheckoutPage() {
   const [submitError, setSubmitError] = useState(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
 
-  useEffect(() => {
-    let cancelled = false;
-    getCheckoutConfig()
-      .then((payload) => {
-        if (!cancelled) setConfig(payload.data);
-      })
-      .catch((err) => {
-        if (!cancelled) setConfigError(err.message);
-      })
-      .finally(() => {
-        if (!cancelled) setConfigLoading(false);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, []);
-
-  useEffect(() => {
-    setForm((current) => ({ ...current, deliveryArea }));
-  }, [deliveryArea]);
-
-  const updateField = (field, value) => {
-    setForm((current) => ({ ...current, [field]: value }));
-    setErrors((current) => ({ ...current, [field]: undefined }));
-    if (field === 'deliveryArea') setDeliveryArea(value);
-  };
-
   const areas = config?.sampleDeliveryAreas || SAMPLE_DELIVERY_AREAS;
   const methods = config?.paymentMethods || [];
   const fee = form.fulfilmentMethod === 'delivery' ? deliveryFeeGhs : 0;
-  const total = Math.round((subtotalGhs + fee + Number.EPSILON) * 100) / 100;
+  const discountGhs = appliedPromo?.discountAmountGhs || 0;
+  const total = Math.round((subtotalGhs - discountGhs + fee + Number.EPSILON) * 100) / 100;
 
   const validate = () => {
     const nextErrors = {};
@@ -135,6 +112,7 @@ export function CheckoutPage() {
         notes: form.notes.trim(),
         paymentMethod: form.paymentMethod,
         items: lines.map(({ product, quantity }) => ({ productId: product.id, quantity })),
+        ...(appliedPromo?.code ? { promoCode: appliedPromo.code } : {}),
         ...(demoToken ? { demoToken } : {})
       };
       const result = await createOrder(payload);
@@ -458,11 +436,25 @@ export function CheckoutPage() {
             </ul>
           )}
 
+          <PromoCodeForm
+            lines={lines}
+            fulfilmentMethod={form.fulfilmentMethod}
+            appliedPromo={appliedPromo}
+            setAppliedPromo={setAppliedPromo}
+            notify={notify}
+          />
+
           <dl className="mt-4 space-y-3 border-t border-surface-border pt-4 text-sm">
             <div className="flex items-center justify-between">
               <dt className="text-ink-muted">Subtotal</dt>
               <dd className="font-bold tabular-nums text-ink">{formatGhs(subtotalGhs)}</dd>
             </div>
+            {discountGhs > 0 && (
+              <div className="flex items-center justify-between">
+                <dt className="text-ink-muted">Promo discount ({appliedPromo.code})</dt>
+                <dd className="font-bold tabular-nums text-emerald-700">-{formatGhs(discountGhs)}</dd>
+              </div>
+            )}
             <div className="flex items-center justify-between">
               <dt className="text-ink-muted">
                 Delivery fee {form.fulfilmentMethod === 'pickup' ? '(pickup)' : '(demo value)'}

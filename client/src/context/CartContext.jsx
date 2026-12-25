@@ -45,6 +45,7 @@ export function CartProvider({ children }) {
   const [rawItems, setRawItems] = useState(() =>
     normalizeStoredCart(readStorage(STORAGE_KEYS.cart, []))
   );
+  const [appliedPromo, setAppliedPromo] = useState(null);
   const [catalogue, setCatalogue] = useState([]);
   const [isCatalogLoading, setIsCatalogLoading] = useState(true);
   const [deliveryFeeGhs, setDeliveryFeeGhs] = useState(FALLBACK_DELIVERY_FEE_GHS);
@@ -61,6 +62,8 @@ export function CartProvider({ children }) {
     const normalized = normalizeStoredCart(next);
     rawItemsRef.current = normalized;
     setRawItems(normalized);
+    // Basket changes can invalidate a promo's minimum spend or eligibility.
+    setAppliedPromo(null);
   }, []);
 
   useEffect(() => {
@@ -172,6 +175,8 @@ export function CartProvider({ children }) {
       deliveryFeeGhs,
       deliveryArea,
       setDeliveryArea,
+      appliedPromo,
+      setAppliedPromo,
       ...totals,
       rawItemCount,
       addItem,
@@ -187,6 +192,7 @@ export function CartProvider({ children }) {
       deliveryFeeGhs,
       deliveryArea,
       setDeliveryArea,
+      appliedPromo,
       totals,
       rawItemCount,
       addItem,

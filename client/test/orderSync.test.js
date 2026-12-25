@@ -32,7 +32,17 @@ describe('order synchronization safeguards', () => {
     assert.match(tracking, /useApi/);
     assert.match(tracking, /pollInterval:\s*5000/);
     assert.match(tracking, /order\.rider\?\.deliveryPin/);
+    assert.match(tracking, /order\.warehouse\?\.pickupPin/);
+    assert.match(tracking, /order\.warehouse\?\.stage === 'ready_pickup'/);
     assert.match(rider, /order\.status === 'out_for_delivery' && order\.rider\.status === 'collected'/);
     assert.match(rider, /completeRiderDelivery\(orderNumber, pin, demoToken\)/);
+  });
+
+  it('only shows the warehouse pickup PIN input for a ready pickup order', () => {
+    const root = join(dirname(fileURLToPath(import.meta.url)), '..', 'src');
+    const warehouse = readFileSync(join(root, 'warehouse/WarehousePages.jsx'), 'utf8');
+    assert.match(warehouse, /order\.fulfilmentMethod === 'pickup' && order\.warehouse\.stage === 'ready_pickup'/);
+    assert.match(warehouse, /completeWarehousePickup\(orderNumber, verification, demoToken\)/);
+    assert.doesNotMatch(warehouse, /pickupPin/);
   });
 });

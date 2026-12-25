@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { env } from '../config/env.js';
 import { Banner } from '../models/Banner.js';
 import { memoryStore } from './memoryStore.js';
+import { ApiError } from '../utils/ApiError.js';
 
 const normalizeBanner = (doc) => {
   const obj = typeof doc.toObject === 'function' ? doc.toObject() : { ...doc };
@@ -9,6 +10,16 @@ const normalizeBanner = (doc) => {
 };
 
 const sameRecord = (record, id) => record.id === id || record.title === id;
+
+const assertDateRange = (startDate, endDate) => {
+  const start = startDate ? new Date(startDate) : null;
+  const end = endDate ? new Date(endDate) : null;
+  if (start && end && end < start) {
+    throw new ApiError(400, 'End date must be on or after the start date', [
+      { path: 'body.endDate', message: 'End date must be on or after the start date' }
+    ]);
+  }
+};
 
 export const bannerRepository = {
   async list() {
@@ -30,6 +41,7 @@ export const bannerRepository = {
 
   async create(input) {
     const data = { ...input };
+    assertDateRange(data.startDate, data.endDate);
     const record = {
       id: data.id ?? randomUUID(),
       title: data.title,
@@ -53,23 +65,31 @@ export const bannerRepository = {
 
   async update(id, patch) {
     if (env.dbMode === 'mongodb') {
-      const doc = await Banner.findOne({ $or: [{ _id: id }, { title: id }] });
+      const doc = await Banner.findOne({ $or: [{ _id: id }, { title: id }] }).lean();
       if (!doc) return null;
-      const updated = await Banner.findById(doc._id).set(patch).save();
+      assertDateRange(patch.startDate ?? doc.startDate, patch.endDate ?? doc.endDate);
+      const updated = await Banner.findOneAndUpdate(
+        { _id: doc._id },
+        { $set: patch },
+        { new: true, runValidators: true }
+      ).lean();
       return normalizeBanner(updated);
     }
     const record = memoryStore.banners.find((b) => sameRecord(b, id));
     if (!record) return null;
+    assertDateRange(patch.startDate ?? record.startDate, patch.endDate ?? record.endDate);
     Object.assign(record, patch);
     return { ...record };
   },
 
   async setActive(id, isActive) {
     if (env.dbMode === 'mongodb') {
-      const doc = await Banner.findOne({ $or: [{ _id: id }, { title: id }] });
-      if (!doc) return null;
-      const updated = await Banner.findById(doc._id).set({ isActive }).save();
-      return normalizeBanner(updated);
+      const updated = await Banner.findOneAndUpdate(
+        { $or: [{ _id: id }, { title: id }] },
+        { $set: { isActive } },
+        { new: true, runValidators: true }
+      ).lean();
+      return updated ? normalizeBanner(updated) : null;
     }
     const record = memoryStore.banners.find((b) => sameRecord(b, id));
     if (!record) return null;
@@ -81,6 +101,8 @@ export const bannerRepository = {
   async listActive() {
     const now = Date.now();
     const list = await this.list();
-    return list.filter((b) => b.isActive === true && new Date(b.endDate).getTime() >= now);
+    return list
+      .filter((b) => b.isActive === true && new Date(b.startDate).getTime() <= now && new Date(b.endDate).getTime() >= now)
+      .sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
   }
 };

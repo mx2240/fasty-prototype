@@ -7,6 +7,7 @@ import { sessionRepository } from '../repositories/sessionRepository.js';
 import { userRepository } from '../repositories/userRepository.js';
 import { inventoryRepository } from '../repositories/inventoryRepository.js';
 import { warehouseRepository } from '../repositories/warehouseRepository.js';
+import { promotionRepository } from '../repositories/promotionRepository.js';
 import { sendSuccess } from '../utils/ApiResponse.js';
 import { asyncHandler } from '../utils/asyncHandler.js';
 import { badRequest, conflict, forbidden, notFound, unauthorized } from '../utils/ApiError.js';
@@ -21,6 +22,15 @@ const orderItemSchema = z.object({
     .min(1, 'Quantity must be at least 1')
     .max(CHECKOUT_CONFIG.maxQuantityPerItem, `Maximum ${CHECKOUT_CONFIG.maxQuantityPerItem} per item`)
 });
+
+const promoCodeSchema = z.preprocess(
+  (value) => {
+    if (typeof value !== 'string') return value;
+    const trimmed = value.trim().toUpperCase();
+    return trimmed === '' ? undefined : trimmed;
+  },
+  z.string().min(1).max(40).regex(/^[A-Z0-9_-]+$/, 'Enter a valid promo code').optional()
+);
 
 export const createOrderSchema = z.object({
   body: z
@@ -41,6 +51,7 @@ export const createOrderSchema = z.object({
       paymentMethod: z.enum(PAYMENT_METHOD_IDS, {
         errorMap: () => ({ message: 'Choose a simulated payment option' })
       }),
+      promoCode: promoCodeSchema,
       items: z
         .array(orderItemSchema)
         .min(1, 'Add at least one product to your basket')
@@ -76,6 +87,14 @@ export const orderParamsSchema = z.object({
   })
 });
 
+export const validatePromoSchema = z.object({
+  body: z.object({
+    code: promoCodeSchema,
+    items: z.array(orderItemSchema).min(1).max(CHECKOUT_CONFIG.maxItemsPerOrder),
+    fulfilmentMethod: z.enum(['delivery', 'pickup'])
+  })
+});
+
 function generateOrderNumber() {
   const now = new Date();
   const datePart = [
@@ -86,10 +105,125 @@ function generateOrderNumber() {
   return `FST-${datePart}-${randomBytes(3).toString('hex').toUpperCase()}`;
 }
 
+const normalizePromoCode = (code) => {
+  if (typeof code !== 'string') return '';
+  return code.trim().toUpperCase();
+};
+
+const getPromotionUsageCount = async (promotion) => {
+  const orders = await orderRepository.list();
+  const code = normalizePromoCode(promotion.code);
+  const promoId = String(promotion.id || promotion._id || '');
+  return orders.filter((order) => {
+    if (!order || order.status === 'cancelled') return false;
+    const sameCode = code && normalizePromoCode(order.promotion?.code) === code;
+    const sameId = promoId && String(order.promotion?.promotionId || '') === promoId;
+    return Boolean(sameCode || sameId);
+  }).length;
+};
+
+async function resolvePromotionForOrder({ promoCode, items, subtotalGhs }) {
+  const code = normalizePromoCode(promoCode);
+  if (!code) return null;
+
+  const promotion = await promotionRepository.findByCode(code);
+  if (!promotion) throw badRequest('This promo code is not valid.');
+
+  const now = Date.now();
+  const start = new Date(promotion.startDate).getTime();
+  const end = new Date(promotion.endDate).getTime();
+  if (!promotion.isActive) throw badRequest('This promo code is not active.');
+  if (Number.isFinite(start) && now < start) throw badRequest('This promo code is not active yet.');
+  if (Number.isFinite(end) && now > end) throw badRequest('This promo code has expired.');
+
+  const minOrder = Number(promotion.minOrderValueGhs || 0);
+  if (subtotalGhs < minOrder) {
+    throw badRequest(`This promo code requires a minimum order of GHS ${minOrder.toFixed(2)}.`);
+  }
+
+  const categories = Array.isArray(promotion.categories) ? promotion.categories.filter(Boolean) : [];
+  const productIds = Array.isArray(promotion.productIds) ? promotion.productIds.filter(Boolean) : [];
+  if (categories.length > 0 || productIds.length > 0) {
+    const eligible = items.some((item) => {
+      const byProduct = productIds.includes(item.productId);
+      const byCategory = categories.includes(item.category);
+      return byProduct || byCategory;
+    });
+    if (!eligible) throw badRequest('This promo code does not apply to the items in your basket.');
+  }
+
+  if (typeof promotion.usageLimit === 'number' && promotion.usageLimit >= 0) {
+    const usageCount = await getPromotionUsageCount(promotion);
+    if (usageCount >= promotion.usageLimit) throw badRequest('This promo code has reached its usage limit.');
+  }
+
+  let discountGhs = 0;
+  if (promotion.discountType === 'percentage') {
+    discountGhs = roundMoney((subtotalGhs * Number(promotion.value || 0)) / 100);
+  } else {
+    discountGhs = roundMoney(Number(promotion.value || 0));
+  }
+  discountGhs = Math.min(discountGhs, subtotalGhs);
+  if (discountGhs <= 0) throw badRequest('This promo code does not provide a valid discount.');
+
+  return {
+    promotionId: String(promotion.id || promotion._id || ''),
+    code,
+    title: promotion.title || '',
+    discountType: promotion.discountType,
+    value: Number(promotion.value || 0),
+    discountAmountGhs: discountGhs
+  };
+}
+
 /** Returns prototype checkout values (demo delivery fee, sample Kumasi areas, simulated payment options). */
 export const getCheckoutConfig = asyncHandler(async (_req, res) => {
   sendSuccess(res, {
     data: CHECKOUT_CONFIG,
+    meta: { simulated: true, prototype: true }
+  });
+});
+
+export const validatePromo = asyncHandler(async (req, res) => {
+  const input = req.validated.body;
+  const code = normalizePromoCode(input.code);
+  if (!code) throw badRequest('Enter a promo code.');
+
+  const quantities = new Map();
+  for (const item of input.items) {
+    const next = (quantities.get(item.productId) || 0) + item.quantity;
+    if (next > CHECKOUT_CONFIG.maxQuantityPerItem) {
+      throw badRequest(`Maximum ${CHECKOUT_CONFIG.maxQuantityPerItem} units allowed per product`);
+    }
+    quantities.set(item.productId, next);
+  }
+
+  const resolvedItems = [];
+  for (const [productId, quantity] of quantities.entries()) {
+    const product = await catalogRepository.findById(productId);
+    if (!product) throw badRequest(`Product not found: ${productId}`);
+    const unitPriceGhs = roundMoney(Number(product.priceGhs));
+    resolvedItems.push({
+      productId: product.id,
+      category: product.category || '',
+      quantity,
+      unitPriceGhs,
+      lineTotalGhs: roundMoney(unitPriceGhs * quantity)
+    });
+  }
+  const subtotalGhs = roundMoney(resolvedItems.reduce((sum, item) => sum + item.lineTotalGhs, 0));
+  const appliedPromotion = await resolvePromotionForOrder({ promoCode: code, items: resolvedItems, subtotalGhs });
+  sendSuccess(res, {
+    message: 'Promo code applied.',
+    data: {
+      code: appliedPromotion.code,
+      promotionId: appliedPromotion.promotionId,
+      title: appliedPromotion.title,
+      discountType: appliedPromotion.discountType,
+      value: appliedPromotion.value,
+      discountAmountGhs: appliedPromotion.discountAmountGhs,
+      subtotalGhs
+    },
     meta: { simulated: true, prototype: true }
   });
 });
@@ -127,6 +261,7 @@ export const createOrder = asyncHandler(async (req, res) => {
       productId: product.id,
       name: product.name,
       unit: product.unit,
+      category: product.category || '',
       sku: product.sku || '',
       image: product.image || '',
       quantity,
@@ -140,7 +275,14 @@ export const createOrder = asyncHandler(async (req, res) => {
   );
   const deliveryFeeGhs =
     input.fulfilmentMethod === 'delivery' ? CHECKOUT_CONFIG.deliveryFeeGhs : CHECKOUT_CONFIG.pickupFeeGhs;
-  const totalGhs = roundMoney(subtotalGhs + deliveryFeeGhs);
+
+  const appliedPromotion = await resolvePromotionForOrder({
+    promoCode: input.promoCode,
+    items: resolvedItems,
+    subtotalGhs
+  });
+  const discountGhs = appliedPromotion?.discountAmountGhs || 0;
+  const totalGhs = roundMoney(Math.max(0, subtotalGhs - discountGhs) + deliveryFeeGhs);
 
   const demoUserId = input.demoToken ? sessionRepository.getUserId(input.demoToken) : null;
   const demoUser = demoUserId ? await userRepository.findById(demoUserId) : null;
@@ -163,9 +305,11 @@ export const createOrder = asyncHandler(async (req, res) => {
     fulfilmentMethod: input.fulfilmentMethod,
     deliveryArea: input.fulfilmentMethod === 'delivery' ? input.deliveryArea : '',
     deliveryAddress: input.fulfilmentMethod === 'delivery' ? input.deliveryAddress : '',
-    items: resolvedItems,
+    items: resolvedItems.map(({ category: _category, ...item }) => item),
     subtotalGhs,
     deliveryFeeGhs,
+    discountGhs,
+    promotion: appliedPromotion || undefined,
     totalGhs,
     status: 'placed',
     payment: {
@@ -193,7 +337,9 @@ export const createOrder = asyncHandler(async (req, res) => {
 });
 
 export const getOrder = asyncHandler(async (req, res) => {
-  const order = await orderRepository.findByOrderNumber(req.validated.params.orderNumber);
+  const order = await orderRepository.findByOrderNumber(req.validated.params.orderNumber, {
+    includePickupPin: true
+  });
   if (!order) throw notFound('Order reference not found');
   if (order.customerId !== 'guest-prototype') {
     if (!req.demoUser) throw unauthorized('Sign in with the customer demo profile to view this order');
@@ -201,17 +347,33 @@ export const getOrder = asyncHandler(async (req, res) => {
       throw forbidden('You can only view your own orders');
     }
   }
+  const isOwnerCustomer = req.demoUser?.role === 'customer'
+    && order.customerId === req.demoUser.id;
   // Only the authenticated customer who owns the delivery may see its
   // verification PIN. It is generated on rider assignment and remains hidden
   // after it has been used.
-  const canViewDeliveryPin = req.demoUser?.role === 'customer'
-    && order.customerId === req.demoUser.id
+  const canViewDeliveryPin = isOwnerCustomer
     && order.fulfilmentMethod === 'delivery'
     && order.rider?.deliveryPin
     && !order.rider?.deliveryPinUsedAt;
   if (!canViewDeliveryPin && order.rider?.deliveryPin) {
     order.rider = { ...order.rider };
     delete order.rider.deliveryPin;
+  }
+  // Pickup PINs are only shown to the owning customer once the order is ready
+  // for collection and before it has been used.
+  const canViewPickupPin = isOwnerCustomer
+    && order.fulfilmentMethod === 'pickup'
+    && order.status !== 'delivered'
+    && order.status !== 'cancelled'
+    && order.warehouse?.stage === 'ready_pickup'
+    && order.warehouse?.pickupPin
+    && !order.warehouse?.pickupPinUsedAt;
+  if (order.warehouse && 'pickupPin' in order.warehouse) {
+    if (!canViewPickupPin) {
+      order.warehouse = { ...order.warehouse };
+      delete order.warehouse.pickupPin;
+    }
   }
   sendSuccess(res, {
     data: order,

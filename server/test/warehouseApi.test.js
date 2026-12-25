@@ -35,7 +35,8 @@ async function createPickup(token) {
       customerPhone: '000-000-0000',
       fulfilmentMethod: 'pickup',
       paymentMethod: 'momo_mtn_simulated',
-      items: [{ productId: 'prd-plantain', quantity: 1 }]
+      items: [{ productId: 'prd-plantain', quantity: 1 }],
+      demoToken: token
     }
   });
   assert.equal(result.status, 201);
@@ -75,7 +76,8 @@ describe('warehouse operations API', () => {
 
   it('completes picking, bag validation, packing and pickup verification', async () => {
     const token = await login('warehouse.demo@fasty.example');
-    const orderNumber = await createPickup(token);
+    const customer = await login('customer.demo@fasty.example');
+    const orderNumber = await createPickup(customer);
     const post = (path, body) => request(path, { method: 'POST', token, body });
     await post(`/warehouse/orders/${orderNumber}/claim`);
     await post(`/warehouse/orders/${orderNumber}/pick/prd-plantain`, { quantity: 1 });
@@ -86,7 +88,10 @@ describe('warehouse operations API', () => {
     await post(`/warehouse/orders/${orderNumber}/bags/${bag}/items`, { productId: 'prd-plantain', quantity: 1 });
     await post(`/warehouse/orders/${orderNumber}/bags/${bag}/pack`);
     await post(`/warehouse/orders/${orderNumber}/ready`);
-    const pickup = await post(`/warehouse/orders/${orderNumber}/pickup`, { verification: 'SAMPLE-PICKUP' });
+    const tracking = await request(`/orders/${orderNumber}`, { token: customer });
+    const pickupPin = tracking.payload.data.warehouse.pickupPin;
+    assert.match(pickupPin, /^\d{6}$/);
+    const pickup = await post(`/warehouse/orders/${orderNumber}/pickup`, { verification: pickupPin });
     assert.equal(pickup.status, 200);
     assert.equal(pickup.payload.data.warehouse.stage, 'collected');
     assert.equal(pickup.payload.data.status, 'delivered');

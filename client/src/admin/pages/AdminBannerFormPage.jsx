@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
-import { ArrowLeft, Save } from 'lucide-react';
+import { ArrowLeft, Save, Upload } from 'lucide-react';
 import { getAdminBanner, createBanner, updateBanner } from '../../api/endpoints.js';
 import { useApi } from '../../hooks/useApi.js';
 import { useTheme } from '../../theme/ThemeProvider.jsx';
@@ -8,6 +8,7 @@ import { Alert } from '../../components/ui/Alert.jsx';
 import { Button } from '../../components/ui/Button.jsx';
 import { Card } from '../../components/ui/Card.jsx';
 import { Spinner } from '../../components/ui/Spinner.jsx';
+import { validateBannerForm } from '../../utils/bannerValidation.js';
 
 const EMPTY_FORM = {
   title: '',
@@ -19,6 +20,40 @@ const EMPTY_FORM = {
   endDate: '',
   isActive: true
 };
+
+const MAX_UPLOAD_BYTES = 5 * 1024 * 1024;
+
+/** Compresses a selected image into a small data URL stored with the banner document. */
+function readImageAsDataUrl(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error('Could not read the selected image file.'));
+    reader.onload = () => {
+      const image = new Image();
+      image.onerror = () => reject(new Error('The selected file is not a valid image.'));
+      image.onload = () => {
+        const scale = Math.min(1, 1200 / Math.max(image.width || 1, image.height || 1));
+        const canvas = document.createElement('canvas');
+        canvas.width = Math.max(1, Math.round(image.width * scale));
+        canvas.height = Math.max(1, Math.round(image.height * scale));
+        const context = canvas.getContext('2d');
+        if (!context) {
+          reject(new Error('Image processing is not available in this browser.'));
+          return;
+        }
+        context.drawImage(image, 0, 0, canvas.width, canvas.height);
+        const dataUrl = canvas.toDataURL('image/jpeg', 0.72);
+        if (dataUrl.length > 390_000) {
+          reject(new Error('Processed image is too large. Try a smaller image or an image URL.'));
+          return;
+        }
+        resolve(dataUrl);
+      };
+      image.src = reader.result;
+    };
+    reader.readAsDataURL(file);
+  });
+}
 
 export function AdminBannerFormPage() {
   const { id } = useParams();
@@ -32,6 +67,9 @@ export function AdminBannerFormPage() {
   const [errors, setErrors] = useState({});
   const [actionError, setActionError] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [imageStatus, setImageStatus] = useState('idle');
+  const [uploading, setUploading] = useState(false);
+  const [uploadError, setUploadError] = useState('');
 
   useEffect(() => {
     if (isEdit && bannerResult.data) {
@@ -48,23 +86,44 @@ export function AdminBannerFormPage() {
     }
   }, [isEdit, bannerResult.data]);
 
+  useEffect(() => {
+    setImageStatus(form.image ? 'loading' : 'idle');
+  }, [form.image]);
+
   const updateField = (field, value) => {
     setForm((current) => ({ ...current, [field]: value }));
     setErrors((current) => ({ ...current, [field]: undefined }));
+    if (field === 'image') setUploadError('');
   };
 
-  const validate = () => {
-    const nextErrors = {};
-    if (!form.title.trim()) nextErrors.title = 'Enter a banner title.';
-    if (!form.startDate) nextErrors.startDate = 'Choose a start date.';
-    if (!form.endDate) nextErrors.endDate = 'Choose an end date.';
-    return nextErrors;
+  const handleFileChange = async (event) => {
+    const file = event.target.files?.[0];
+    event.target.value = '';
+    if (!file) return;
+    setUploadError('');
+    if (!['image/png', 'image/jpeg', 'image/webp'].includes(file.type)) {
+      setUploadError('Choose a PNG, JPEG or WebP image.');
+      return;
+    }
+    if (file.size > MAX_UPLOAD_BYTES) {
+      setUploadError('Image must be 5 MB or smaller (or paste an image URL).');
+      return;
+    }
+    setUploading(true);
+    try {
+      const dataUrl = await readImageAsDataUrl(file);
+      updateField('image', dataUrl);
+    } catch (err) {
+      setUploadError(err.message);
+    } finally {
+      setUploading(false);
+    }
   };
 
   const handleSubmit = async (event) => {
     event.preventDefault();
     setActionError('');
-    const nextErrors = validate();
+    const nextErrors = validateBannerForm(form, imageStatus);
     setErrors(nextErrors);
     if (Object.keys(nextErrors).length > 0) return;
 
@@ -73,9 +132,9 @@ export function AdminBannerFormPage() {
       const payload = {
         title: form.title.trim(),
         description: form.description,
-        image: form.image,
+        image: form.image.trim(),
         ctaText: form.ctaText,
-        destination: form.destination,
+        destination: form.destination.trim(),
         startDate: form.startDate,
         endDate: form.endDate,
         isActive: form.isActive
@@ -87,7 +146,10 @@ export function AdminBannerFormPage() {
       }
       navigate('/admin/banners');
     } catch (err) {
-      setActionError(err.message);
+      const details = Array.isArray(err.details)
+        ? ` (${err.details.map((item) => item.message || JSON.stringify(item)).join('; ')})`
+        : err.details ? ` (${err.details})` : '';
+      setActionError(`${err.message}${details}`);
     } finally {
       setIsSubmitting(false);
     }
@@ -167,17 +229,72 @@ export function AdminBannerFormPage() {
               />
               {errors.endDate && <p className="mt-1 text-xs text-rose-700">{errors.endDate}</p>}
             </div>
-            <div>
+            <div className="sm:col-span-2">
               <label htmlFor="banner-image" className="mb-1.5 block text-xs font-bold text-ink">
-                Image
+                Image URL
               </label>
               <input
                 id="banner-image"
                 type="text"
-                value={form.image}
+                value={form.image.startsWith('data:') ? '' : form.image}
                 onChange={(event) => updateField('image', event.target.value)}
+                placeholder={form.image.startsWith('data:') ? 'Uploaded image stored with this banner' : 'https://example.com/banner.jpg'}
                 className="h-11 w-full rounded-xl border border-surface-border bg-surface-alt px-3 text-sm font-semibold text-ink focus:border-brand focus:bg-surface-card"
               />
+              <div className="mt-2 flex flex-wrap items-center gap-3">
+                <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-surface-border bg-surface-card px-3 py-2 text-xs font-bold text-ink hover:border-brand">
+                  <Upload className="h-3.5 w-3.5" aria-hidden="true" />
+                  {uploading ? 'Processing image…' : 'Upload image'}
+                  <input
+                    type="file"
+                    accept="image/png,image/jpeg,image/webp"
+                    onChange={handleFileChange}
+                    disabled={uploading}
+                    className="sr-only"
+                    aria-label="Upload banner image"
+                  />
+                </label>
+                <span className="text-[11px] text-ink-muted">
+                  PNG, JPEG or WebP (max 5 MB) — stored with the banner record, no external upload service.
+                </span>
+              </div>
+              {uploadError && <p className="mt-1.5 text-xs font-semibold text-rose-700" role="alert">{uploadError}</p>}
+              {errors.image && <p className="mt-1 text-xs text-rose-700">{errors.image}</p>}
+              {form.image && (
+                <div className="mt-3 overflow-hidden rounded-xl border border-surface-border bg-surface-alt">
+                  {imageStatus === 'error' ? (
+                    <p className="p-4 text-xs font-semibold text-rose-700" role="alert">
+                      Image failed to load. Check the URL or upload a different image.
+                    </p>
+                  ) : (
+                    <div className="relative">
+                      {imageStatus === 'loading' && (
+                        <span className="absolute right-3 top-3 rounded-md bg-surface-card/90 px-2 py-1 text-[11px] text-ink-muted">
+                          Checking image…
+                        </span>
+                      )}
+                      <img
+                        src={form.image}
+                        alt="Banner image preview"
+                        onLoad={() => setImageStatus('loaded')}
+                        onError={() => setImageStatus('error')}
+                        className="max-h-48 w-full object-cover"
+                      />
+                    </div>
+                  )}
+                  {form.image.startsWith('data:') && (
+                    <div className="border-t border-surface-border px-3 py-2">
+                      <button
+                        type="button"
+                        onClick={() => updateField('image', '')}
+                        className="text-xs font-bold text-rose-700 hover:underline"
+                      >
+                        Remove uploaded image
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
             <div>
               <label htmlFor="banner-cta" className="mb-1.5 block text-xs font-bold text-ink">
@@ -200,8 +317,11 @@ export function AdminBannerFormPage() {
                 type="text"
                 value={form.destination}
                 onChange={(event) => updateField('destination', event.target.value)}
+                placeholder="/shop or https://…"
                 className="h-11 w-full rounded-xl border border-surface-border bg-surface-alt px-3 text-sm font-semibold text-ink focus:border-brand focus:bg-surface-card"
               />
+              <p className="mt-1 text-[11px] text-ink-muted">Internal path (/shop) or http(s) URL. Leave blank for no link.</p>
+              {errors.destination && <p className="mt-1 text-xs text-rose-700">{errors.destination}</p>}
             </div>
             <div className="sm:col-span-2">
               <label className="flex items-center gap-2 text-sm font-semibold text-ink">
@@ -229,7 +349,7 @@ export function AdminBannerFormPage() {
         {actionError && <Alert tone="error" title="Could not save the banner">{actionError}</Alert>}
 
         <div className="flex flex-wrap gap-3">
-          <Button type="submit" disabled={isSubmitting}>
+          <Button type="submit" disabled={isSubmitting || uploading}>
             <Save className="h-4 w-4" aria-hidden="true" />
             {isEdit ? 'Save changes' : 'Create banner'}
           </Button>

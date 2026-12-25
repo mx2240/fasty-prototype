@@ -75,7 +75,12 @@ export const markReady = asyncHandler(async (req, res) => sendSuccess(res, {
 }));
 
 export const pickup = asyncHandler(async (req, res) => sendSuccess(res, {
-  data: await warehouseRepository.pickup(req.validated.params.orderNumber, req.validated.body.verification, req.demoUser)
+  data: await warehouseRepository.pickup(
+    req.validated.params.orderNumber,
+    req.validated.body.verification ?? req.validated.body.pin,
+    req.demoUser
+  ),
+  message: 'Customer pickup verified'
 }));
 
 export const handover = asyncHandler(async (req, res) => sendSuccess(res, {

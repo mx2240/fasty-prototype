@@ -14,7 +14,7 @@ export function createApp() {
   app.use(helmet());
   app.disable('x-powered-by');
   app.use(cors({ origin: env.clientOrigins, credentials: false }));
-  app.use(express.json({ limit: '100kb' }));
+  app.use(express.json({ limit: '1mb' }));
   if (env.nodeEnv !== 'test') app.use(morgan('dev'));
 
   app.use(apiPrefix, rateLimit());

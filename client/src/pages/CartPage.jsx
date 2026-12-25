@@ -1,5 +1,6 @@
 import { Link } from 'react-router-dom';
 import { ArrowRight, MapPin, ShieldAlert, ShoppingBag, Trash2, Truck } from 'lucide-react';
+import { PromoCodeForm } from '../components/cart/PromoCodeForm.jsx';
 import { ProductVisual } from '../components/catalog/ProductVisual.jsx';
 import { QuantityStepper } from '../components/catalog/QuantityStepper.jsx';
 import { Alert } from '../components/ui/Alert.jsx';
@@ -21,9 +22,12 @@ export function CartPage() {
     subtotalGhs,
     totalGhs,
     missingProductIds,
+    appliedPromo,
+    setAppliedPromo,
     setQuantity,
     removeItem
   } = useCart();
+  const discountGhs = appliedPromo?.discountAmountGhs || 0;
 
   const isEmpty = rawItems.length === 0;
 
@@ -160,11 +164,23 @@ export function CartPage() {
               <strong className="text-ink">{deliveryArea}</strong>
             </div>
 
+            <PromoCodeForm
+              lines={lines}
+              appliedPromo={appliedPromo}
+              setAppliedPromo={setAppliedPromo}
+            />
+
             <dl className="mt-5 space-y-3 text-sm">
               <div className="flex items-center justify-between">
                 <dt className="text-ink-muted">Subtotal</dt>
                 <dd className="font-bold tabular-nums text-ink">{formatGhs(subtotalGhs)}</dd>
               </div>
+              {discountGhs > 0 && (
+                <div className="flex items-center justify-between">
+                  <dt className="text-ink-muted">Promo discount ({appliedPromo.code})</dt>
+                  <dd className="font-bold tabular-nums text-emerald-700">-{formatGhs(discountGhs)}</dd>
+                </div>
+              )}
               <div className="flex items-center justify-between">
                 <dt className="flex items-center gap-1.5 text-ink-muted">
                   <Truck className="h-3.5 w-3.5 text-brand" aria-hidden="true" />
@@ -176,14 +192,14 @@ export function CartPage() {
                 <div className="flex items-center justify-between">
                   <dt className="font-extrabold text-ink">Estimated total</dt>
                   <dd className="text-xl font-extrabold tabular-nums text-brand-dark">
-                    {formatGhs(totalGhs)}
+                    {formatGhs(Math.max(0, totalGhs - discountGhs))}
                   </dd>
                 </div>
               </div>
             </dl>
 
             <p className="mt-3 text-xs text-ink-muted">
-              Selecting pickup at checkout removes the demo delivery fee ({formatGhs(subtotalGhs)} total).
+              Selecting pickup at checkout removes the demo delivery fee ({formatGhs(Math.max(0, subtotalGhs - discountGhs))} total).
             </p>
 
             <Link to="/checkout" className="mt-5 block">

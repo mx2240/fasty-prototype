@@ -10,12 +10,14 @@ import { badRequest, conflict, forbidden, notFound } from '../utils/ApiError.js'
 const normalize = (doc) => {
   if (!doc) return null;
   const source = typeof doc.toObject === 'function' ? doc.toObject() : { ...doc };
-  return {
+  const order = {
     ...source,
     id: String(source._id ?? source.id ?? source.orderNumber),
     rider: { status: '', ...(source.rider || {}) },
     warehouse: { stage: 'new', ...(source.warehouse || {}) }
   };
+  delete order.warehouse.pickupPin;
+  return order;
 };
 const findMemory = (orderNumber) => memoryStore.orders.find((item) => item.orderNumber === orderNumber);
 const pin = () => String(randomInt(100000, 1000000));

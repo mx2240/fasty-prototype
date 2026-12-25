@@ -58,7 +58,8 @@ async function prepare(orderNumber, warehouseToken, finalAction, finalBody) {
   })).status, 200);
   assert.equal((await post(`/warehouse/orders/${orderNumber}/bags/${bagId}/pack`)).status, 200);
   assert.equal((await post(`/warehouse/orders/${orderNumber}/ready`)).status, 200);
-  assert.equal((await post(`/warehouse/orders/${orderNumber}/${finalAction}`, finalBody)).status, 200);
+  const resolvedFinalBody = typeof finalBody === 'function' ? await finalBody() : finalBody;
+  assert.equal((await post(`/warehouse/orders/${orderNumber}/${finalAction}`, resolvedFinalBody)).status, 200);
   return bagId;
 }
 
@@ -227,7 +228,10 @@ describe('platform integration workflows', () => {
     const order = await createOrder(customer, 'pickup');
     const initialStock = memoryStore.products.find((product) => product.id === 'prd-plantain').stock;
 
-    await prepare(order.orderNumber, warehouse, 'pickup', { verification: 'CUSTOMER-SAMPLE-PICKUP' });
+    await prepare(order.orderNumber, warehouse, 'pickup', async () => {
+      const tracking = await request(`/orders/${order.orderNumber}`, { token: customer });
+      return { verification: tracking.payload.data.warehouse.pickupPin };
+    });
     const riderQueue = await request('/rider/overview', { token: await login('rider.demo@fasty.example') });
     assert.equal(riderQueue.status, 200);
     assert.equal(riderQueue.payload.data.assigned.some((item) => item.orderNumber === order.orderNumber), false);
