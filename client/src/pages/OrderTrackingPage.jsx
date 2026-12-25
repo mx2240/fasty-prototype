@@ -33,21 +33,21 @@ export function OrderTrackingPage() {
   const [cancelBusy, setCancelBusy] = useState(false);
   const [cancelMessage, setCancelMessage] = useState('');
 
-  useEffect(() => {
-    const controller = new AbortController();
-    setIsLoading(true);
-    setError(null);
+  const loadOrder = (initial = false) => {
+    if (initial) {
+      setIsLoading(true);
+      setError(null);
+    }
     getOrder(orderNumber, demoToken)
-      .then((payload) => {
-        if (!controller.signal.aborted) setOrder(payload.data);
-      })
-      .catch((err) => {
-        if (err.name !== 'AbortError') setError(err.message);
-      })
-      .finally(() => {
-        if (!controller.signal.aborted) setIsLoading(false);
-      });
-    return () => controller.abort();
+      .then((payload) => setOrder(payload.data))
+      .catch((err) => setError(err.message))
+      .finally(() => setIsLoading(false));
+  };
+
+  useEffect(() => {
+    loadOrder(true);
+    const interval = window.setInterval(loadOrder, 5000);
+    return () => window.clearInterval(interval);
   }, [orderNumber, demoToken]);
 
   if (isLoading) {
@@ -74,10 +74,7 @@ export function OrderTrackingPage() {
     );
   }
 
-  const currentIndex = Math.max(
-    0,
-    ORDER_STAGES.findIndex((stage) => stage.id === order.status)
-  );
+  const currentIndex = ORDER_STAGES.findIndex((stage) => stage.id === order.status);
   const cancellationStatus = order.cancellation?.status || '';
   const processingStages = ['picking', 'picked', 'packing', 'packed', 'ready_dispatch', 'ready_pickup'];
   const directCancellation = ['placed', 'confirmed'].includes(order.status)
@@ -183,6 +180,9 @@ export function OrderTrackingPage() {
             <PackageSearch className="h-4 w-4 text-brand" aria-hidden="true" />
             Payment status: simulated ({order.payment?.status || 'simulated_paid'}).
           </span>
+          {order.updatedAt && (
+            <span>Last updated: {new Date(order.updatedAt).toLocaleString()}</span>
+          )}
         </div>
       </Card>
 

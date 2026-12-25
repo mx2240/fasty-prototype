@@ -65,7 +65,7 @@ export const warehouseRepository = {
     return records.map(normalize).filter((order) => {
       const stage = order.warehouse.stage;
       const matchesQueue = queue === 'all'
-        || (queue === 'incoming' && stage === 'new' && order.status === 'placed')
+        || (queue === 'incoming' && stage === 'new' && ['placed', 'confirmed'].includes(order.status))
         || (queue === 'picking' && stage === 'picking')
         || (queue === 'packing' && (stage === 'picked' || stage === 'packing'))
         || (queue === 'dispatch' && stage === 'ready_dispatch')
@@ -115,8 +115,8 @@ export const warehouseRepository = {
     if (!order) throw notFound('Order not found');
     rejectCancelled(order);
     if (order.warehouse.claimedBy) throw conflict('This order has already been claimed');
-    if (order.status !== 'placed' || order.warehouse.stage !== 'new') {
-      throw badRequest('Only incoming orders can be claimed');
+    if (!['placed', 'confirmed'].includes(order.status) || order.warehouse.stage !== 'new') {
+      throw badRequest('Only placed or confirmed incoming orders can be claimed');
     }
     const patch = {
       'warehouse.stage': 'picking',
@@ -195,6 +195,7 @@ export const warehouseRepository = {
     if (order.warehouse.claimedBy !== user.id) throw badRequest('Only the assigned warehouse user can pack this order');
     const updated = await this.save(orderNumber, {
       'warehouse.stage': 'packing',
+      status: 'packing',
       'warehouse.packingStartedAt': order.warehouse.packingStartedAt || new Date()
     });
     await this.activity({ orderNumber, type: 'packing_started', message: `${user.name} started packing`, user });

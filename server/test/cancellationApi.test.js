@@ -105,7 +105,7 @@ describe('customer cancellation API', () => {
       body: { reason: 'incorrect_address', note: 'The address changed after I placed the order.' }
     });
     assert.equal(requestCancellation.status, 200);
-    assert.equal(requestCancellation.payload.data.status, 'placed');
+    assert.equal(requestCancellation.payload.data.status, 'packing');
     assert.equal(requestCancellation.payload.data.cancellation.status, 'pending');
 
     const requests = await request('/admin/cancellations', { token: admin });
@@ -148,7 +148,7 @@ describe('customer cancellation API', () => {
       body: { decision: 'reject', note: 'The order is already fully prepared.' }
     });
     assert.equal(rejected.status, 200);
-    assert.equal(rejected.payload.data.status, 'placed');
+    assert.equal(rejected.payload.data.status, 'packing');
     assert.equal(rejected.payload.data.cancellation.status, 'rejected');
     assert.equal(memoryStore.products.find((product) => product.id === 'prd-plantain').reserved, 1);
 

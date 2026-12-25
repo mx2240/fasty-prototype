@@ -20,8 +20,16 @@ const warehouseReason = (order) => {
 export function AdminDeliveryPage() {
   const { demoToken, demoUsers } = useTheme();
   const [error, setError] = useState('');
-  const result = useApi(() => listAdminDeliveries({}, demoToken), [demoToken]);
-  const issuesResult = useApi(() => listAdminDeliveryIssues(demoToken), [demoToken]);
+  const result = useApi(
+    () => listAdminDeliveries({}, demoToken),
+    [demoToken],
+    { pollInterval: 5000 }
+  );
+  const issuesResult = useApi(
+    () => listAdminDeliveryIssues(demoToken),
+    [demoToken],
+    { pollInterval: 5000 }
+  );
   const riders = demoUsers.filter((user) => user.role === 'rider' && user.isActive !== false);
   const assign = async (orderNumber, riderId) => {
     setError('');

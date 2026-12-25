@@ -17,7 +17,11 @@ function useLoad(loader, deps) {
     try { const result = await loader(); setState({ data: result.data, error: '', loading: false }); }
     catch (error) { setState({ data: null, error: error.message, loading: false }); }
   };
-  useEffect(() => { reload(); }, deps); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    reload();
+    const interval = window.setInterval(reload, 5000);
+    return () => window.clearInterval(interval);
+  }, deps); // eslint-disable-line react-hooks/exhaustive-deps
   return { ...state, reload };
 }
 function PageTitle({ title, description }) { return <div><h1 className="text-3xl font-extrabold tracking-tight text-ink">{title}</h1><p className="mt-1.5 text-sm text-ink-muted">{description}</p></div>; }

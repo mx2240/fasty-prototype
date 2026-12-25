@@ -16,7 +16,11 @@ import { CANCELABLE_STATUSES, nextStatusActions } from '../../admin/adminUtils.j
 export function AdminOrderDetailPage() {
   const { orderNumber } = useParams();
   const { demoToken } = useTheme();
-  const orderResult = useApi(() => getAdminOrder(orderNumber, demoToken), [orderNumber, demoToken]);
+  const orderResult = useApi(
+    () => getAdminOrder(orderNumber, demoToken),
+    [orderNumber, demoToken],
+    { pollInterval: 5000 }
+  );
   const [actionError, setActionError] = useState('');
   const [cancellationNote, setCancellationNote] = useState('');
   const [cancellationBusy, setCancellationBusy] = useState(false);
@@ -40,10 +44,7 @@ export function AdminOrderDetailPage() {
 
   const order = orderResult.data;
   const status = order.status;
-  const currentIndex = Math.max(
-    0,
-    ORDER_STAGES.findIndex((stage) => stage.id === status)
-  );
+  const currentIndex = ORDER_STAGES.findIndex((stage) => stage.id === status);
   const canCancel = CANCELABLE_STATUSES.includes(status);
   const actions = nextStatusActions(status);
 
@@ -204,6 +205,11 @@ export function AdminOrderDetailPage() {
               </li>
             )}
           </ol>
+          {order.updatedAt && (
+            <p className="mt-2 text-xs text-ink-muted">
+              Last updated: {new Date(order.updatedAt).toLocaleString()}
+            </p>
+          )}
         </Card>
       </div>
 

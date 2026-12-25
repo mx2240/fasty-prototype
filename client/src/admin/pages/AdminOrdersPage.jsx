@@ -19,7 +19,8 @@ export function AdminOrdersPage() {
 
   const ordersResult = useApi(
     () => listAdminOrders({ status, search }, demoToken),
-    [status, search, demoToken]
+    [status, search, demoToken],
+    { pollInterval: 5000 }
   );
   const cancellationResult = useApi(() => listCancellationRequests(demoToken), [demoToken]);
 

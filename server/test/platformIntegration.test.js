@@ -72,6 +72,94 @@ after(() => new Promise((resolve) => server.close(resolve)));
 beforeEach(() => memoryStore.reset());
 
 describe('platform integration workflows', () => {
+  it('keeps the shared status synchronized across admin, warehouse, rider and customer views', async () => {
+    const customer = await login('customer.demo@fasty.example');
+    const warehouse = await login('warehouse.demo@fasty.example');
+    const admin = await login('admin.demo@fasty.example');
+    const rider = await login('rider.demo@fasty.example');
+    const order = await createOrder(customer);
+
+    const readCustomerOrder = async () => request(`/orders/${order.orderNumber}`, { token: customer });
+    assert.equal((await readCustomerOrder()).payload.data.status, 'placed');
+
+    const confirmed = await request(`/admin/orders/${order.orderNumber}`, {
+      method: 'PATCH',
+      token: admin,
+      body: { status: 'confirmed' }
+    });
+    assert.equal(confirmed.status, 200);
+    assert.equal(confirmed.payload.data.status, 'confirmed');
+    assert.equal((await readCustomerOrder()).payload.data.status, 'confirmed');
+
+    await request(`/warehouse/orders/${order.orderNumber}/claim`, {
+      method: 'POST',
+      token: warehouse
+    });
+    await request(`/warehouse/orders/${order.orderNumber}/pick/prd-plantain`, {
+      method: 'POST',
+      token: warehouse,
+      body: { quantity: 1 }
+    });
+    await request(`/warehouse/orders/${order.orderNumber}/finish-picking`, {
+      method: 'POST',
+      token: warehouse
+    });
+    const packing = await request(`/warehouse/orders/${order.orderNumber}/start-packing`, {
+      method: 'POST',
+      token: warehouse
+    });
+    assert.equal(packing.payload.data.status, 'packing');
+    assert.equal((await readCustomerOrder()).payload.data.status, 'packing');
+
+    const bagResult = await request(`/warehouse/orders/${order.orderNumber}/bags`, {
+      method: 'POST',
+      token: warehouse
+    });
+    const bagId = bagResult.payload.data.warehouse.bags[0].bagId;
+    await request(`/warehouse/orders/${order.orderNumber}/bags/${bagId}/items`, {
+      method: 'POST',
+      token: warehouse,
+      body: { productId: 'prd-plantain', quantity: 1 }
+    });
+    await request(`/warehouse/orders/${order.orderNumber}/bags/${bagId}/pack`, {
+      method: 'POST',
+      token: warehouse
+    });
+    await request(`/warehouse/orders/${order.orderNumber}/ready`, {
+      method: 'POST',
+      token: warehouse
+    });
+    await request(`/warehouse/orders/${order.orderNumber}/handover`, {
+      method: 'POST',
+      token: warehouse
+    });
+    await request(`/admin/deliveries/${order.orderNumber}/assign`, {
+      method: 'POST',
+      token: admin,
+      body: { riderId: 'usr-rider' }
+    });
+    const assigned = await request('/admin/deliveries', { token: admin });
+    const deliveryPin = assigned.payload.data.find(
+      (item) => item.orderNumber === order.orderNumber
+    ).rider.deliveryPin;
+
+    const collected = await request(`/rider/deliveries/${order.orderNumber}/collect`, {
+      method: 'POST',
+      token: rider,
+      body: { bagIds: [bagId] }
+    });
+    assert.equal(collected.payload.data.status, 'out_for_delivery');
+    assert.equal((await readCustomerOrder()).payload.data.status, 'out_for_delivery');
+
+    const delivered = await request(`/rider/deliveries/${order.orderNumber}/deliver`, {
+      method: 'POST',
+      token: rider,
+      body: { pin: deliveryPin }
+    });
+    assert.equal(delivered.payload.data.status, 'delivered');
+    assert.equal((await readCustomerOrder()).payload.data.status, 'delivered');
+  });
+
   it('completes delivery through real warehouse handover and rider verification', async () => {
     const customer = await login('customer.demo@fasty.example');
     const warehouse = await login('warehouse.demo@fasty.example');
