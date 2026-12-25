@@ -69,8 +69,19 @@ describe('staging security protections', () => {
     assert.equal((await request(`/orders/${orderNumber}`, { token: customerA })).status, 200);
   });
 
-  it('does not expose the rider delivery PIN through public or customer tracking responses', async () => {
+  it('exposes the PIN only to the owning customer in tracking responses', async () => {
+    memoryStore.users.push({
+      id: 'usr-customer-b',
+      name: 'Abena Owusu (Demo Customer B)',
+      email: 'customer-b.demo@fasty.example',
+      role: 'customer',
+      area: 'Ahodwo, Kumasi',
+      phone: '000-000-0000',
+      isSample: true,
+      isActive: true
+    });
     const customer = await login('customer.demo@fasty.example');
+    const otherCustomer = await login('customer-b.demo@fasty.example');
     const admin = await login('admin.demo@fasty.example');
     const order = await request('/orders', {
       method: 'POST',
@@ -88,9 +99,13 @@ describe('staging security protections', () => {
     });
     const record = memoryStore.orders.find((item) => item.orderNumber === order.payload.data.orderNumber);
     record.rider = { riderId: 'usr-rider', deliveryPin: '123456', status: 'assigned' };
+    const publicResponse = await request(`/orders/${record.orderNumber}`);
+    assert.equal(publicResponse.status, 401);
     const response = await request(`/orders/${record.orderNumber}`, { token: customer });
     assert.equal(response.status, 200);
-    assert.equal(response.payload.data.rider.deliveryPin, undefined);
+    assert.equal(response.payload.data.rider.deliveryPin, '123456');
+    const otherResponse = await request(`/orders/${record.orderNumber}`, { token: otherCustomer });
+    assert.equal(otherResponse.status, 403);
 
     const adminResponse = await request('/admin/deliveries', { token: admin });
     assert.equal(adminResponse.status, 200);

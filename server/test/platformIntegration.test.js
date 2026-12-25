@@ -195,11 +195,13 @@ describe('platform integration workflows', () => {
     const adminDeliveries = await request('/admin/deliveries', { token: admin });
     const assignedRecord = adminDeliveries.payload.data.find((item) => item.orderNumber === order.orderNumber);
     assert.ok(assignedRecord?.rider?.deliveryPin);
+    const customerAssignedView = await request(`/orders/${order.orderNumber}`, { token: customer });
+    assert.equal(customerAssignedView.payload.data.rider.deliveryPin, assignedRecord.rider.deliveryPin);
     const unauthenticatedOrder = await request(`/orders/${order.orderNumber}`);
     assert.equal(unauthenticatedOrder.status, 401);
     const publicOrder = await request(`/orders/${order.orderNumber}`, { token: customer });
     assert.equal(publicOrder.status, 200);
-    assert.equal(publicOrder.payload.data.rider?.deliveryPin, undefined);
+    assert.equal(publicOrder.payload.data.rider?.deliveryPin, assignedRecord.rider.deliveryPin);
     const delivered = await request(`/rider/deliveries/${order.orderNumber}/deliver`, {
       method: 'POST',
       token: rider,
@@ -207,6 +209,8 @@ describe('platform integration workflows', () => {
     });
     assert.equal(delivered.status, 200);
     assert.equal(delivered.payload.data.status, 'delivered');
+    const completedCustomerView = await request(`/orders/${order.orderNumber}`, { token: customer });
+    assert.equal(completedCustomerView.payload.data.rider?.deliveryPin, undefined);
     assert.equal(delivered.payload.data.inventoryCommittedAt !== undefined, true);
     assert.equal(memoryStore.products.find((product) => product.id === 'prd-plantain').stock, initialStock - 1);
     assert.equal(memoryStore.products.find((product) => product.id === 'prd-plantain').reserved, 0);

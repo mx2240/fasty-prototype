@@ -201,9 +201,15 @@ export const getOrder = asyncHandler(async (req, res) => {
       throw forbidden('You can only view your own orders');
     }
   }
-  // The public tracking reference is intentionally useful for the demo, but it
-  // must not expose the delivery verification PIN.
-  if (order.rider?.deliveryPin) {
+  // Only the authenticated customer who owns the delivery may see its
+  // verification PIN. It is generated on rider assignment and remains hidden
+  // after it has been used.
+  const canViewDeliveryPin = req.demoUser?.role === 'customer'
+    && order.customerId === req.demoUser.id
+    && order.fulfilmentMethod === 'delivery'
+    && order.rider?.deliveryPin
+    && !order.rider?.deliveryPinUsedAt;
+  if (!canViewDeliveryPin && order.rider?.deliveryPin) {
     order.rider = { ...order.rider };
     delete order.rider.deliveryPin;
   }
