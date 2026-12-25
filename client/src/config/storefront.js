@@ -59,7 +59,7 @@ export const CURATED_SECTIONS = {
     'long-grain-rice'
   ],
   offers: ['long-grain-rice', 'pure-palm-oil', 'farm-eggs', 'milo-drink'],
-  recommended: ['prd-onions', 'prd-maize', 'prd-cassava', 'prd-soap']
+  recommended: ['red-onions', 'maize-flour', 'fresh-cassava', 'laundry-soap']
 };
 
 export const ORDER_STATUS_LABELS = {

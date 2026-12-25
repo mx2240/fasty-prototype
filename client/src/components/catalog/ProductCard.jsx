@@ -10,13 +10,17 @@ import { Card } from '../ui/Card.jsx';
 import { ProductVisual } from './ProductVisual.jsx';
 import { QuantityStepper } from './QuantityStepper.jsx';
 
+export function getProductPath(product) {
+  return `/products/${encodeURIComponent(product.id || product.slug)}`;
+}
+
 export function ProductCard({ product, highlightLabel }) {
   const { addItem, setQuantity, getQuantity } = useCart();
   const { notify } = useToast();
   const inCart = getQuantity(product.id);
   const outOfStock = Number(product.stock) < 1;
   const maxQty = Math.min(MAX_QUANTITY_PER_ITEM, Number(product.stock) || 1);
-  const productPath = `/products/${encodeURIComponent(product.slug || product.id)}`;
+  const productPath = getProductPath(product);
 
   const handleAdd = () => {
     const result = addItem(product, 1);

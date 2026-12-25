@@ -41,6 +41,15 @@ function byIds(products, ids) {
   return ids.map((id) => map.get(id)).filter(Boolean);
 }
 
+export function selectRecommendedProducts(products) {
+  const curated = byIds(products, CURATED_SECTIONS.recommended);
+  if (curated.length > 0) return curated;
+
+  return products
+    .filter((product) => product.isActive !== false && Number(product.stock) > 0)
+    .slice(0, 4);
+}
+
 export function HomePage() {
   const health = useApi(getHealth);
   const catalogue = useApi(fetchProducts);
@@ -63,7 +72,7 @@ export function HomePage() {
 
   const popular = useMemo(() => byIds(products, CURATED_SECTIONS.popular), [products]);
   const offers = useMemo(() => byIds(products, CURATED_SECTIONS.offers), [products]);
-  const recommended = useMemo(() => byIds(products, CURATED_SECTIONS.recommended), [products]);
+  const recommended = useMemo(() => selectRecommendedProducts(products), [products]);
   const fresh = useMemo(
     () => products.filter((product) => product.category === 'Fresh Produce'),
     [products]

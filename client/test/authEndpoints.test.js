@@ -156,6 +156,45 @@ describe('controlled demo authentication requests', () => {
     assert.deepEqual(JSON.parse(request.options.body), { email: 'admin.demo@fasty.example' });
   });
 
+  it('requests product details with the supplied identifier and handles missing products', async () => {
+    let request;
+    globalThis.fetch = async (url, options) => {
+      request = { url, options };
+      return mockResponse(404, {
+        success: false,
+        error: { message: 'Product not found' }
+      });
+    };
+
+    await assert.rejects(
+      endpoints.getProductById('missing-product'),
+      (error) => error.status === 404 && error.message === 'Product not found'
+    );
+    assert.equal(request.url, '/api/v1/catalog/missing-product');
+  });
+
+  it('returns valid product details for a MongoDB product identifier', async () => {
+    let request;
+    globalThis.fetch = async (url, options) => {
+      request = { url, options };
+      return mockResponse(200, {
+        success: true,
+        data: {
+          id: '6b2d92405d49ef34eb4eff6d',
+          slug: 'ripe-plantain',
+          name: 'Ripe Plantain',
+          priceGhs: 18.5,
+          stock: 42
+        }
+      });
+    };
+
+    const result = await endpoints.getProductById('6b2d92405d49ef34eb4eff6d');
+
+    assert.equal(result.data.slug, 'ripe-plantain');
+    assert.equal(request.url, '/api/v1/catalog/6b2d92405d49ef34eb4eff6d');
+  });
+
   it('keeps the access key out of browser storage in ThemeProvider', () => {
     const source = readFileSync(join(root, 'src', 'theme', 'ThemeProvider.jsx'), 'utf8');
 
