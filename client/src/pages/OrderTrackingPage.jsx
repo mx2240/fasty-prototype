@@ -1,7 +1,8 @@
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { ArrowLeft, CheckCircle2, Clock, PackageSearch, ShieldAlert } from 'lucide-react';
 import { getOrder, requestOrderCancellation } from '../api/endpoints.js';
+import { useApi } from '../hooks/useApi.js';
 import { OrderDetails, OrderReference } from '../components/orders/OrderDetails.jsx';
 import { Alert } from '../components/ui/Alert.jsx';
 import { Badge } from '../components/ui/Badge.jsx';
@@ -24,31 +25,16 @@ const cancellationReasons = [
 export function OrderTrackingPage() {
   const { orderNumber } = useParams();
   const { demoToken, demoUser } = useTheme();
-  const [order, setOrder] = useState(null);
-  const [isLoading, setIsLoading] = useState(true);
-  const [error, setError] = useState(null);
   const [showCancellation, setShowCancellation] = useState(false);
   const [cancelReason, setCancelReason] = useState('changed_mind');
   const [cancelNote, setCancelNote] = useState('');
   const [cancelBusy, setCancelBusy] = useState(false);
   const [cancelMessage, setCancelMessage] = useState('');
 
-  const loadOrder = (initial = false) => {
-    if (initial) {
-      setIsLoading(true);
-      setError(null);
-    }
-    getOrder(orderNumber, demoToken)
-      .then((payload) => setOrder(payload.data))
-      .catch((err) => setError(err.message))
-      .finally(() => setIsLoading(false));
-  };
-
-  useEffect(() => {
-    loadOrder(true);
-    const interval = window.setInterval(loadOrder, 5000);
-    return () => window.clearInterval(interval);
-  }, [orderNumber, demoToken]);
+  const tracking = useApi(() => getOrder(orderNumber, demoToken), [orderNumber, demoToken], { pollInterval: 5000 });
+  const order = tracking.data;
+  const error = tracking.error;
+  const isLoading = tracking.isLoading;
 
   if (isLoading) {
     return (
@@ -95,7 +81,7 @@ export function OrderTrackingPage() {
         reason: cancelReason,
         note: cancelReason === 'other' ? cancelNote : cancelNote
       }, demoToken);
-      setOrder(result.data);
+      tracking.reload();
       setShowCancellation(false);
       setCancelNote('');
       setCancelMessage(result.message || 'Cancellation request submitted.');

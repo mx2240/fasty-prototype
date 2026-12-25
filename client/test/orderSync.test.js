@@ -24,4 +24,15 @@ describe('order synchronization safeguards', () => {
       assert.doesNotMatch(source, /setInterval/);
     }
   });
+
+  it('keeps customer PIN tracking on shared quiet polling and gates rider verification by delivery state', () => {
+    const root = join(dirname(fileURLToPath(import.meta.url)), '..', 'src');
+    const tracking = readFileSync(join(root, 'pages/OrderTrackingPage.jsx'), 'utf8');
+    const rider = readFileSync(join(root, 'rider/RiderPages.jsx'), 'utf8');
+    assert.match(tracking, /useApi/);
+    assert.match(tracking, /pollInterval:\s*5000/);
+    assert.match(tracking, /order\.rider\?\.deliveryPin/);
+    assert.match(rider, /order\.status === 'out_for_delivery' && order\.rider\.status === 'collected'/);
+    assert.match(rider, /completeRiderDelivery\(orderNumber, pin, demoToken\)/);
+  });
 });
