@@ -43,13 +43,16 @@ export const orderRepository = {
   },
 
   /**
-   * Updates an order by id or orderNumber. The patch is merged and saved.
+   * Updates an order by its public order number. The patch is validated and saved.
    */
   async update(id, patch) {
     if (env.dbMode === 'mongodb') {
-      const doc = await Order.findOne({ $or: [{ _id: id }, { orderNumber: id }] });
-      if (!doc) throw notFound('Order not found');
-      const updated = await Order.findById(doc._id).set(patch).save();
+      const updated = await Order.findOneAndUpdate(
+        { orderNumber: id },
+        { $set: patch },
+        { new: true, runValidators: true }
+      ).lean();
+      if (!updated) throw notFound('Order not found');
       return normalize(updated);
     }
     const record = memoryStore.orders.find((o) => o.id === id || o.orderNumber === id);

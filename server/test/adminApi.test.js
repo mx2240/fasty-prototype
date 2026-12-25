@@ -361,6 +361,31 @@ describe('admin orders', () => {
     assert.equal(back.status, 400);
     assert.equal(back.payload.error.message, "Invalid status transition from 'packing' to 'confirmed'");
   });
+
+  it('rejects stage payloads and persists the validated status field', async () => {
+    const created = await request('/orders', { method: 'POST', body: validOrder });
+    assert.equal(created.status, 201);
+    const orderNumber = created.payload.data.orderNumber;
+
+    const wrongField = await request(`/admin/orders/${orderNumber}`, {
+      method: 'PATCH',
+      token: adminToken,
+      body: { stage: 'confirmed' }
+    });
+    assert.equal(wrongField.status, 400);
+    assert.equal(wrongField.payload.error.message, 'Validation failed');
+
+    const updated = await request(`/admin/orders/${orderNumber}`, {
+      method: 'PATCH',
+      token: adminToken,
+      body: { status: 'confirmed' }
+    });
+    assert.equal(updated.status, 200);
+    assert.equal(updated.payload.data.status, 'confirmed');
+
+    const fetched = await request(`/admin/orders/${orderNumber}`, { token: adminToken });
+    assert.equal(fetched.payload.data.status, 'confirmed');
+  });
 });
 
 describe('admin promotions', () => {

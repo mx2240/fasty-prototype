@@ -173,6 +173,29 @@ describe('controlled demo authentication requests', () => {
     assert.equal(request.url, '/api/v1/catalog/missing-product');
   });
 
+  it('sends the exact admin status-update request contract', async () => {
+    let request;
+    globalThis.fetch = async (url, options) => {
+      request = { url, options };
+      return mockResponse(200, {
+        success: true,
+        data: { orderNumber: 'FST-20261225-A1B2C3', status: 'confirmed' }
+      });
+    };
+
+    const result = await endpoints.updateOrderStatus(
+      'FST-20261225-A1B2C3',
+      { status: 'confirmed' },
+      'admin-token'
+    );
+
+    assert.equal(result.data.status, 'confirmed');
+    assert.equal(request.url, '/api/v1/admin/orders/FST-20261225-A1B2C3');
+    assert.equal(request.options.method, 'PATCH');
+    assert.deepEqual(JSON.parse(request.options.body), { status: 'confirmed' });
+    assert.equal(request.options.headers['x-demo-token'], 'admin-token');
+  });
+
   it('returns valid product details for a MongoDB product identifier', async () => {
     let request;
     globalThis.fetch = async (url, options) => {
