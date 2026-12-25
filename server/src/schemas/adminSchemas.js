@@ -3,6 +3,17 @@ import { ORDER_STATUSES } from '../config/admin.js';
 
 /* ---------------------------------- products --------------------------------- */
 
+const productImage = z.string().trim().max(500_000).refine((value) => {
+  if (!value) return true;
+  if (/^data:image\/(?:png|jpeg|webp);base64,[a-z0-9+/=\s]+$/i.test(value)) return true;
+  try {
+    const url = new URL(value);
+    return url.protocol === 'http:' || url.protocol === 'https:';
+  } catch {
+    return false;
+  }
+}, 'Image must be an HTTP(S) URL or a supported PNG, JPEG or WebP upload');
+
 const productFields = z.object({
   name: z.string().trim().min(2).max(120),
   slug: z.string().trim().min(1).max(120).optional(),
@@ -11,11 +22,13 @@ const productFields = z.object({
   priceGhs: z.number().min(0),
   stock: z.number().int().min(0).optional(),
   reserved: z.number().int().min(0).optional(),
+  lowStockThreshold: z.number().int().min(0).optional(),
   emoji: z.string().optional(),
   accent: z.string().optional(),
   origin: z.string().optional(),
   description: z.string().optional(),
-  image: z.string().optional(),
+  image: productImage.optional(),
+  shelfLocation: z.string().max(120).optional(),
   sku: z.string().optional(),
   barcode: z.string().optional(),
   isActive: z.boolean().optional()
@@ -306,4 +319,50 @@ export const storeSettingsUpdateSchema = z.object({
     .refine((data) => Object.keys(data).length > 0, {
       message: 'At least one field is required'
     })
+  });
+
+const heroDestinationSchema = z.preprocess(
+  (value) => (typeof value === 'string' ? value.trim() : value),
+  z.string().max(200).refine((value) => {
+    if (!value) return true;
+    if (value.startsWith('/') && !value.startsWith('//')) return true;
+    if (value.startsWith('#') && /^#[A-Za-z][A-Za-z0-9_-]*$/.test(value)) return true;
+    try {
+      const url = new URL(value);
+      return url.protocol === 'http:' || url.protocol === 'https:';
+    } catch {
+      return false;
+    }
+  }, 'Destination must be an internal path, page anchor, or HTTP(S) URL')
+);
+
+const heroImageSchema = z.preprocess(
+  (value) => (typeof value === 'string' ? value.trim() : value),
+  z.string().max(400_000, 'Image is too large').refine((value) => {
+    if (!value) return true;
+    if (/^data:image\/(?:png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/.test(value)) return true;
+    try {
+      const url = new URL(value);
+      return url.protocol === 'http:' || url.protocol === 'https:';
+    } catch {
+      return false;
+    }
+  }, 'Image must be an HTTP(S) URL or a supported PNG, JPEG or WebP upload')
+);
+
+export const heroUpdateSchema = z.object({
+  body: z.object({
+    badgeText: z.string().trim().max(120).optional(),
+    headline: z.string().trim().min(1).max(160).optional(),
+    highlightedHeadline: z.string().trim().max(160).optional(),
+    description: z.string().trim().max(600).optional(),
+    primaryButtonText: z.string().trim().max(80).optional(),
+    primaryButtonDestination: heroDestinationSchema.optional(),
+    secondaryButtonText: z.string().trim().max(80).optional(),
+    secondaryButtonDestination: heroDestinationSchema.optional(),
+    image: heroImageSchema.optional(),
+    isActive: z.boolean().optional()
+  }).refine((data) => Object.keys(data).length > 0, {
+    message: 'At least one field is required'
+  })
 });

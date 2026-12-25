@@ -31,7 +31,7 @@ import {
   toggleBanner
 } from '../controllers/adminBannerController.js';
 import { listUsers, getUser, updateUser } from '../controllers/adminUserController.js';
-import { getSettings, updateSettings } from '../controllers/adminSettingController.js';
+import { getSettings, updateSettings, getHero, updateHero } from '../controllers/adminSettingController.js';
 import * as schemas from '../schemas/adminSchemas.js';
 import * as deliveryController from '../controllers/adminDeliveryController.js';
 import * as deliverySchemas from '../schemas/adminDeliverySchemas.js';
@@ -77,6 +77,8 @@ router.patch('/users/:id', validate(schemas.userIdPatchSchema), updateUser);
 
 router.get('/settings', getSettings);
 router.patch('/settings', validate(schemas.storeSettingsUpdateSchema), updateSettings);
+router.get('/hero', getHero);
+router.patch('/hero', validate(schemas.heroUpdateSchema), updateHero);
 router.get('/cancellations', cancellationController.listRequests);
 router.post('/orders/:orderNumber/cancellation', validate(cancellationSchemas.cancellationDecision), cancellationController.decide);
 

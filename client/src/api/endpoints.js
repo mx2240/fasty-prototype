@@ -181,6 +181,10 @@ const admin = (path, options = {}, token) =>
 export const getStorefrontPromotions = () => apiRequest('/catalog/promotions');
 
 export const getStorefrontBanners = () => apiRequest('/catalog/banners');
+export const getStorefrontHero = () => apiRequest('/catalog/hero');
+export const getAdminHero = (token) => apiRequest('/admin/hero', { demoToken: token });
+export const updateAdminHero = (patch, token) =>
+  apiRequest('/admin/hero', { method: 'PATCH', body: patch, demoToken: token });
 
 const warehouse = (path, options = {}, token) =>
   apiRequest(`/warehouse${path}`, { ...options, demoToken: token });

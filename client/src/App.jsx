@@ -28,6 +28,7 @@ import { AdminBannerFormPage } from './admin/pages/AdminBannerFormPage.jsx';
 import { AdminUsersPage } from './admin/pages/AdminUsersPage.jsx';
 import { AdminUserDetailPage } from './admin/pages/AdminUserDetailPage.jsx';
 import { AdminSettingsPage } from './admin/pages/AdminSettingsPage.jsx';
+import { AdminHeroPage } from './admin/pages/AdminHeroPage.jsx';
 import { AdminDeliveryPage } from './admin/pages/AdminDeliveryPage.jsx';
 import { WarehouseShell } from './warehouse/WarehouseShell.jsx';
 import { RequireWarehouse } from './warehouse/RequireWarehouse.jsx';
@@ -73,6 +74,7 @@ function AdminRoutes() {
       <Route path="/admin/users" element={<RequireAdmin><AdminUsersPage /></RequireAdmin>} />
       <Route path="/admin/users/:id" element={<RequireAdmin><AdminUserDetailPage /></RequireAdmin>} />
       <Route path="/admin/settings" element={<RequireAdmin><AdminSettingsPage /></RequireAdmin>} />
+      <Route path="/admin/hero" element={<RequireAdmin><AdminHeroPage /></RequireAdmin>} />
       <Route path="/admin/deliveries" element={<RequireAdmin><AdminDeliveryPage /></RequireAdmin>} />
     </Routes>
   );

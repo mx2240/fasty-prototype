@@ -8,7 +8,9 @@ import {
   isValidBannerDestination,
   isValidBannerImage,
   resolveBannerLink,
-  validateBannerForm
+  validateBannerForm,
+  isValidHeroDestination,
+  resolveHeroLink
 } from '../src/utils/bannerValidation.js';
 import {
   buildPromotionPayload,
@@ -103,6 +105,17 @@ describe('banner image and destination safety', () => {
     assert.ok(validateBannerForm({ ...EMPTY_BANNER, image: 'javascript:alert(1)' }).image);
     assert.ok(validateBannerForm(EMPTY_BANNER, 'error').image);
     assert.ok(validateBannerForm({ ...EMPTY_BANNER, destination: 'javascript:alert(1)' }).destination);
+  });
+});
+
+describe('homepage hero destination safety', () => {
+  it('allows internal paths, anchors and http(s), but rejects unsafe protocols', () => {
+    assert.equal(isValidHeroDestination('/shop'), true);
+    assert.equal(isValidHeroDestination('#demo-flow'), true);
+    assert.equal(isValidHeroDestination('https://example.com'), true);
+    assert.equal(isValidHeroDestination('javascript:alert(1)'), false);
+    assert.deepEqual(resolveHeroLink('#demo-flow'), { kind: 'internal', href: '#demo-flow' });
+    assert.equal(resolveHeroLink('javascript:alert(1)'), null);
   });
 });
 

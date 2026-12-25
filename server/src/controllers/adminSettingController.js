@@ -14,3 +14,12 @@ export const updateSettings = asyncHandler(async (req, res) => {
   if (!settings) throw notFound('Store settings not found');
   sendSuccess(res, { data: settings, message: 'Settings updated' });
 });
+
+export const getHero = asyncHandler(async (_req, res) => {
+  sendSuccess(res, { data: await storeSettingRepository.getHero() });
+});
+
+export const updateHero = asyncHandler(async (req, res) => {
+  const hero = await storeSettingRepository.updateHero(req.validated.body);
+  sendSuccess(res, { data: hero, message: 'Homepage hero updated' });
+});

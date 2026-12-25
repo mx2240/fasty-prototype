@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { Link } from 'react-router-dom';
+import { useLocation } from 'react-router-dom';
 import { Package, Pencil, Plus, Search } from 'lucide-react';
 import { getCategories, listAdminProducts, toggleAdminProduct } from '../../api/endpoints.js';
 import { useApi } from '../../hooks/useApi.js';
@@ -14,25 +15,30 @@ import { productAvailability } from '../../admin/adminUtils.js';
 
 export function AdminProductsPage() {
   const { demoToken } = useTheme();
+  const location = useLocation();
   const [search, setSearch] = useState('');
   const [category, setCategory] = useState('');
   const [actionError, setActionError] = useState('');
+  const [busyId, setBusyId] = useState('');
 
   const categoriesResult = useApi(getCategories);
   const productsResult = useApi(
     () => listAdminProducts({ search, category }, demoToken),
-    [search, category]
+    [search, category, demoToken]
   );
 
   const categories = categoriesResult.data || [];
 
   const toggleProduct = async (id) => {
     setActionError('');
+    setBusyId(id);
     try {
       await toggleAdminProduct(id, demoToken);
       await productsResult.reload();
     } catch (err) {
       setActionError(err.message);
+    } finally {
+      setBusyId('');
     }
   };
 
@@ -85,6 +91,11 @@ export function AdminProductsPage() {
       </div>
 
       {actionError && <Alert tone="error" title="Action failed">{actionError}</Alert>}
+      {location.state?.saved && (
+        <Alert tone="success" title="Product saved">
+          {location.state.saved === 'created' ? 'The new product is now in the admin list.' : 'Your changes are saved.'}
+        </Alert>
+      )}
 
       {productsResult.isLoading ? (
         <div className="flex items-center gap-2 text-sm text-ink-muted">
@@ -135,6 +146,7 @@ export function AdminProductsPage() {
                           <Button
                             size="sm"
                             variant="outline"
+                            disabled={busyId === product.id}
                             onClick={() => toggleProduct(product.id)}
                           >
                             {product.isActive === false ? 'Activate' : 'Deactivate'}

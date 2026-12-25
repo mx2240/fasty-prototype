@@ -36,6 +36,7 @@ const ROUTES = [
   '/admin/users',
   '/admin/users/usr-admin',
   '/admin/settings',
+  '/admin/hero',
   '/admin/deliveries',
   '/warehouse',
   '/warehouse/incoming',

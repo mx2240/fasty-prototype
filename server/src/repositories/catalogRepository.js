@@ -5,6 +5,11 @@ import { productView } from '../utils/availability.js';
 import { ApiError } from '../utils/ApiError.js';
 import { badRequest, notFound } from '../utils/ApiError.js';
 
+const isObjectId = (value) => /^[a-f\d]{24}$/i.test(String(value));
+const idFilter = (id) => (isObjectId(id)
+  ? { $or: [{ _id: id }, { slug: id }] }
+  : { slug: id });
+
 const normalize = (doc) => {
   const obj = typeof doc.toObject === 'function' ? doc.toObject() : { ...doc };
   return { ...obj, id: String(obj._id ?? obj.id) };
@@ -51,7 +56,7 @@ export const catalogRepository = {
 
   async findById(id) {
     if (env.dbMode === 'mongodb') {
-      const doc = await Product.findOne({ $or: [{ _id: id }, { slug: id }] }).lean();
+      const doc = await Product.findOne(idFilter(id)).lean();
       return doc ? normalize(doc) : null;
     }
     const product = memoryStore.products.find((p) => p.id === id || p.slug === id);
@@ -114,6 +119,7 @@ export const catalogRepository = {
       stock: data.stock ?? 0,
       reserved: data.reserved ?? 0,
       lowStockThreshold: data.lowStockThreshold ?? 5,
+      shelfLocation: data.shelfLocation ?? '',
       emoji: data.emoji ?? '🛒',
       accent: data.accent ?? '#FCE7F3',
       origin: data.origin ?? 'Kumasi, Ghana',
@@ -138,9 +144,10 @@ export const catalogRepository = {
       throw badRequest('At least one field is required');
     }
     if (env.dbMode === 'mongodb') {
-      const doc = await Product.findOne({ $or: [{ _id: id }, { slug: id }] });
+      const doc = await Product.findOne(idFilter(id));
       if (!doc) throw notFound('Product not found');
-      const updated = await Product.findById(doc._id).set(patch).save();
+      doc.set(patch);
+      const updated = await doc.save();
       return productView(updated);
     }
 

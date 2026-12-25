@@ -14,7 +14,7 @@ const SIZES = {
 export function ProductVisual({ product, size = 'md', className = '' }) {
   const accent = product?.accent || '#FCE7F3';
   const sizes = SIZES[size] || SIZES.md;
-  const imageSrc = product?.imageSrc || PRODUCT_IMAGE_MAP[product?.slug];
+  const imageSrc = product?.image || product?.imageSrc || PRODUCT_IMAGE_MAP[product?.slug];
   const [imageFailed, setImageFailed] = useState(false);
   const showPhoto = Boolean(imageSrc) && !imageFailed;
 

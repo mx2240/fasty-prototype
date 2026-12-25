@@ -76,6 +76,67 @@ describe('admin dashboard access control', () => {
   });
 });
 
+describe('homepage hero settings', () => {
+  it('returns defaults publicly and only permits admins to update them', async () => {
+    const initial = await request('/catalog/hero');
+    assert.equal(initial.status, 200);
+    assert.equal(initial.payload.data.headline, 'Fresh groceries,');
+    assert.equal(initial.payload.data.isActive, true);
+
+    const unauthenticated = await request('/admin/hero', {
+      method: 'PATCH',
+      body: { headline: 'Unsafe update' }
+    });
+    assert.equal(unauthenticated.status, 401);
+
+    const customerToken = await demoLogin('customer.demo@fasty.example');
+    const forbidden = await request('/admin/hero', {
+      method: 'PATCH',
+      token: customerToken,
+      body: { headline: 'Unsafe update' }
+    });
+    assert.equal(forbidden.status, 403);
+  });
+
+  it('persists partial hero updates, image references and inactive state', async () => {
+    const saved = await request('/admin/hero', {
+      method: 'PATCH',
+      token: adminToken,
+      body: {
+        headline: 'A saved headline',
+        image: 'https://example.com/hero.webp',
+        primaryButtonDestination: '/shop?category=Fresh',
+        isActive: false
+      }
+    });
+    assert.equal(saved.status, 200);
+    assert.equal(saved.payload.data.headline, 'A saved headline');
+    assert.equal(saved.payload.data.image, 'https://example.com/hero.webp');
+    assert.equal(saved.payload.data.isActive, false);
+    assert.equal(saved.payload.data.secondaryButtonText, 'How the demo works');
+
+    const publicHero = await request('/catalog/hero');
+    assert.equal(publicHero.status, 200);
+    assert.equal(publicHero.payload.data.isActive, false);
+    assert.equal(publicHero.payload.data.image, 'https://example.com/hero.webp');
+
+    const uploaded = await request('/admin/hero', {
+      method: 'PATCH',
+      token: adminToken,
+      body: { image: 'data:image/webp;base64,UklGRg==' }
+    });
+    assert.equal(uploaded.status, 200);
+    assert.equal(uploaded.payload.data.image, 'data:image/webp;base64,UklGRg==');
+
+    const badDestination = await request('/admin/hero', {
+      method: 'PATCH',
+      token: adminToken,
+      body: { primaryButtonDestination: 'javascript:alert(1)' }
+    });
+    assert.equal(badDestination.status, 400);
+  });
+});
+
 describe('admin dashboard', () => {
   it('returns the dashboard stats shape', async () => {
     const token = await demoLogin('admin.demo@fasty.example');
@@ -133,6 +194,38 @@ describe('admin products', () => {
     assert.equal(payload.success, false);
   });
 
+  it('persists image URLs and supported uploaded-image data, and rejects unsafe image values', async () => {
+    const image = 'data:image/png;base64,iVBORw0KGgo=';
+    const created = await request('/admin/products', {
+      method: 'POST',
+      token: adminToken,
+      body: {
+        name: 'Image Mango',
+        category: 'Fresh Produce',
+        unit: 'piece',
+        priceGhs: 4,
+        image: 'https://example.com/mango.jpg'
+      }
+    });
+    assert.equal(created.status, 201);
+    assert.equal(created.payload.data.image, 'https://example.com/mango.jpg');
+
+    const updated = await request(`/admin/products/${created.payload.data.id}`, {
+      method: 'PATCH',
+      token: adminToken,
+      body: { image }
+    });
+    assert.equal(updated.status, 200);
+    assert.equal(updated.payload.data.image, image);
+
+    const invalid = await request('/admin/products', {
+      method: 'POST',
+      token: adminToken,
+      body: { name: 'Bad Image', category: 'Pantry', unit: 'pack', priceGhs: 1, image: 'javascript:alert(1)' }
+    });
+    assert.equal(invalid.status, 400);
+  });
+
   it('patches a product name', async () => {
     const created = await request('/admin/products', {
       method: 'POST',
@@ -167,6 +260,12 @@ describe('admin products', () => {
 
     const adminList = await request('/admin/products', { token: adminToken });
     assert.ok(adminList.payload.data.some((p) => p.id === id));
+
+    const reactivate = await request(`/admin/products/${id}/toggle`, { method: 'POST', token: adminToken });
+    assert.equal(reactivate.status, 200);
+    assert.equal(reactivate.payload.data.isActive, true);
+    const catalogAgain = await request('/catalog');
+    assert.ok(catalogAgain.payload.data.some((p) => p.id === id));
   });
 
   it('filters the admin product list by search and category', async () => {

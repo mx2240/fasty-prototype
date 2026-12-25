@@ -4,6 +4,7 @@ import {
   Boxes,
   ClipboardList,
   Image as ImageIcon,
+  PanelsTopLeft,
   LayoutDashboard,
   Menu,
   Package,
@@ -25,6 +26,7 @@ const NAV_ITEMS = [
   { to: '/admin/orders', label: 'Orders', icon: ClipboardList },
   { to: '/admin/promotions', label: 'Promotions', icon: Tags },
   { to: '/admin/banners', label: 'Banners', icon: ImageIcon },
+  { to: '/admin/hero', label: 'Homepage Hero', icon: PanelsTopLeft },
   { to: '/admin/users', label: 'Users', icon: Users },
   { to: '/admin/settings', label: 'Settings', icon: Settings }
   ,{ to: '/admin/deliveries', label: 'Delivery oversight', icon: Truck }

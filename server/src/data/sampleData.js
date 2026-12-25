@@ -299,6 +299,18 @@ export const SAMPLE_STORE_SETTINGS = [
     storeName: 'FASTY Prototype',
     currency: 'GHS',
     deliveryFeeGhs: 12,
-    isOpen: true
+    isOpen: true,
+    hero: {
+      badgeText: 'Kumasi launch · Interactive prototype',
+      headline: 'Fresh groceries,',
+      highlightedHeadline: 'moving at FASTY speed.',
+      description: 'Explore a fictional Kumasi grocery catalogue, build your basket and place a simulated order. A clean, modern shopping experience built for the next stage of FASTY.',
+      primaryButtonText: 'Shop groceries',
+      primaryButtonDestination: '/shop',
+      secondaryButtonText: 'How the demo works',
+      secondaryButtonDestination: '#demo-flow',
+      image: '',
+      isActive: true
+    }
   }
 ];

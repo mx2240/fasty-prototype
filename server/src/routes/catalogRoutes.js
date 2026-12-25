@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import { z } from 'zod';
 import { validate } from '../middleware/validate.js';
-import { getCategories, getProductById, getProducts, getStorefrontBanners, getStorefrontPromotions } from '../controllers/catalogController.js';
+import { getCategories, getProductById, getProducts, getStorefrontBanners, getStorefrontHero, getStorefrontPromotions } from '../controllers/catalogController.js';
 
 const router = Router();
 
@@ -20,6 +20,7 @@ router.get('/', validate(listQuerySchema), getProducts);
 router.get('/categories', getCategories);
 router.get('/promotions', getStorefrontPromotions);
 router.get('/banners', getStorefrontBanners);
+router.get('/hero', getStorefrontHero);
 router.get('/:id', validate(productParamsSchema), getProductById);
 
 export default router;

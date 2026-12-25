@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
-import { ArrowLeft, Save } from 'lucide-react';
+import { ArrowLeft, Save, Upload } from 'lucide-react';
 import { getAdminProduct, getCategories, createAdminProduct, updateAdminProduct } from '../../api/endpoints.js';
 import { useApi } from '../../hooks/useApi.js';
 import { useTheme } from '../../theme/ThemeProvider.jsx';
@@ -8,8 +8,14 @@ import { Alert } from '../../components/ui/Alert.jsx';
 import { Button } from '../../components/ui/Button.jsx';
 import { Card } from '../../components/ui/Card.jsx';
 import { Spinner } from '../../components/ui/Spinner.jsx';
+import {
+  MAX_PRODUCT_IMAGE_BYTES,
+  PRODUCT_IMAGE_TYPES,
+  readProductImageAsDataUrl,
+  validateProductImage
+} from '../../utils/productValidation.js';
 
-const UNIT_CHOICES = ['kg', 'g', 'pieces', 'package'];
+const UNIT_CHOICES = ['kg', 'g', 'piece', 'pieces', 'pack', 'package'];
 
 const EMPTY_FORM = {
   name: '',
@@ -18,6 +24,8 @@ const EMPTY_FORM = {
   priceGhs: '',
   stock: '',
   reserved: '',
+  lowStockThreshold: '',
+  shelfLocation: '',
   emoji: '',
   accent: '',
   origin: '',
@@ -44,6 +52,9 @@ export function AdminProductFormPage() {
   const [errors, setErrors] = useState({});
   const [actionError, setActionError] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [imageStatus, setImageStatus] = useState('idle');
+  const [uploading, setUploading] = useState(false);
+  const [uploadError, setUploadError] = useState('');
 
   useEffect(() => {
     if (isEdit && productResult.data) {
@@ -54,6 +65,8 @@ export function AdminProductFormPage() {
         priceGhs: String(productResult.data.priceGhs ?? ''),
         stock: String(productResult.data.stock ?? ''),
         reserved: String(productResult.data.reserved ?? ''),
+        lowStockThreshold: String(productResult.data.lowStockThreshold ?? ''),
+        shelfLocation: productResult.data.shelfLocation || '',
         emoji: productResult.data.emoji || '',
         accent: productResult.data.accent || '',
         origin: productResult.data.origin || '',
@@ -66,11 +79,40 @@ export function AdminProductFormPage() {
     }
   }, [isEdit, productResult.data]);
 
+  useEffect(() => {
+    setImageStatus(form.image ? 'loading' : 'idle');
+  }, [form.image]);
+
   const categories = categoriesResult.data || [];
 
   const updateField = (field, value) => {
     setForm((current) => ({ ...current, [field]: value }));
     setErrors((current) => ({ ...current, [field]: undefined }));
+    if (field === 'image') setUploadError('');
+  };
+
+  const handleFileChange = async (event) => {
+    const file = event.target.files?.[0];
+    event.target.value = '';
+    if (!file) return;
+    setUploadError('');
+    if (!PRODUCT_IMAGE_TYPES.includes(file.type)) {
+      setUploadError('Choose a PNG, JPEG or WebP image.');
+      return;
+    }
+    if (file.size > MAX_PRODUCT_IMAGE_BYTES) {
+      setUploadError('Image must be 5 MB or smaller.');
+      return;
+    }
+    setUploading(true);
+    try {
+      const dataUrl = await readProductImageAsDataUrl(file);
+      updateField('image', dataUrl);
+    } catch (err) {
+      setUploadError(err.message);
+    } finally {
+      setUploading(false);
+    }
   };
 
   const validate = () => {
@@ -84,6 +126,8 @@ export function AdminProductFormPage() {
     if (!form.priceGhs.trim() || !Number.isFinite(price) || price < 0) {
       nextErrors.priceGhs = 'Enter a valid price in GHS (0 or more).';
     }
+    const imageError = validateProductImage(form.image, imageStatus);
+    if (imageError) nextErrors.image = imageError;
     return nextErrors;
   };
 
@@ -103,6 +147,8 @@ export function AdminProductFormPage() {
         priceGhs: Number(form.priceGhs),
         stock: form.stock === '' ? undefined : Number(form.stock),
         reserved: form.reserved === '' ? undefined : Number(form.reserved),
+        lowStockThreshold: form.lowStockThreshold === '' ? undefined : Number(form.lowStockThreshold),
+        shelfLocation: form.shelfLocation,
         emoji: form.emoji,
         accent: form.accent,
         origin: form.origin,
@@ -114,13 +160,16 @@ export function AdminProductFormPage() {
       };
       if (isEdit) {
         await updateAdminProduct(id, payload, demoToken);
-        navigate(`/admin/products/${id}`);
+        navigate('/admin/products', { state: { saved: 'updated' } });
       } else {
         await createAdminProduct(payload, demoToken);
-        navigate('/admin/products');
+        navigate('/admin/products', { state: { saved: 'created' } });
       }
     } catch (err) {
-      setActionError(err.message);
+      const details = Array.isArray(err.details)
+        ? ` (${err.details.map((item) => item.message || JSON.stringify(item)).join('; ')})`
+        : err.details ? ` (${err.details})` : '';
+      setActionError(`${err.message}${details}`);
     } finally {
       setIsSubmitting(false);
     }
@@ -197,18 +246,17 @@ export function AdminProductFormPage() {
               <label htmlFor="product-unit" className="mb-1.5 block text-xs font-bold text-ink">
                 Unit
               </label>
-              <select
+              <input
                 id="product-unit"
+                type="text"
+                list="product-units"
                 value={form.unit}
                 onChange={(event) => updateField('unit', event.target.value)}
                 className="h-11 w-full rounded-xl border border-surface-border bg-surface-alt px-3 text-sm font-semibold text-ink focus:border-brand"
-              >
-                {UNIT_CHOICES.map((unit) => (
-                  <option key={unit} value={unit}>
-                    {unit}
-                  </option>
-                ))}
-              </select>
+              />
+              <datalist id="product-units">
+                {UNIT_CHOICES.map((unit) => <option key={unit} value={unit} />)}
+              </datalist>
             </div>
             <div>
               <label htmlFor="product-price" className="mb-1.5 block text-xs font-bold text-ink">
@@ -226,6 +274,18 @@ export function AdminProductFormPage() {
               {errors.priceGhs && <p className="mt-1 text-xs text-rose-700">{errors.priceGhs}</p>}
             </div>
             <div>
+              <label htmlFor="product-threshold" className="mb-1.5 block text-xs font-bold text-ink">Low-stock threshold</label>
+              <input id="product-threshold" type="number" min="0" step="1" value={form.lowStockThreshold}
+                onChange={(event) => updateField('lowStockThreshold', event.target.value)}
+                className="h-11 w-full rounded-xl border border-surface-border bg-surface-alt px-3 text-sm font-semibold text-ink" />
+            </div>
+            <div>
+              <label htmlFor="product-shelf" className="mb-1.5 block text-xs font-bold text-ink">Shelf location</label>
+              <input id="product-shelf" type="text" value={form.shelfLocation}
+                onChange={(event) => updateField('shelfLocation', event.target.value)}
+                className="h-11 w-full rounded-xl border border-surface-border bg-surface-alt px-3 text-sm font-semibold text-ink" />
+            </div>
+            <div className="sm:col-span-2">
               <label htmlFor="product-stock" className="mb-1.5 block text-xs font-bold text-ink">
                 Stock
               </label>
@@ -307,11 +367,33 @@ export function AdminProductFormPage() {
               </label>
               <input
                 id="product-image"
-                type="text"
-                value={form.image}
+                type="url"
+                value={form.image.startsWith('data:') ? '' : form.image}
                 onChange={(event) => updateField('image', event.target.value)}
+                placeholder={form.image.startsWith('data:') ? 'Uploaded image selected' : 'https://example.com/product.jpg'}
                 className="h-11 w-full rounded-xl border border-surface-border bg-surface-alt px-3 text-sm font-semibold text-ink focus:border-brand focus:bg-surface-card"
               />
+              <div className="mt-2 flex flex-wrap items-center gap-3">
+                <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-surface-border bg-surface-card px-3 py-2 text-xs font-bold text-ink hover:border-brand">
+                  <Upload className="h-3.5 w-3.5" aria-hidden="true" />
+                  {uploading ? 'Processing image…' : 'Upload image'}
+                  <input type="file" accept="image/png,image/jpeg,image/webp" onChange={handleFileChange}
+                    disabled={uploading} className="sr-only" aria-label="Upload product image" />
+                </label>
+                <span className="text-[11px] text-ink-muted">PNG, JPEG or WebP, max 5 MB. Images are resized before being stored.</span>
+              </div>
+              {uploadError && <p className="mt-1.5 text-xs font-semibold text-rose-700" role="alert">{uploadError}</p>}
+              {errors.image && <p className="mt-1 text-xs text-rose-700">{errors.image}</p>}
+              {form.image && (
+                <div className="mt-3 overflow-hidden rounded-xl border border-surface-border bg-surface-alt">
+                  {imageStatus === 'error' ? <p className="p-4 text-xs font-semibold text-rose-700" role="alert">Image failed to load. Check the URL or choose another image.</p> : (
+                    <img src={form.image} alt="Product image preview" onLoad={() => setImageStatus('loaded')}
+                      onError={() => setImageStatus('error')} className="max-h-48 w-full object-contain" />
+                  )}
+                  {form.image.startsWith('data:') && <button type="button" onClick={() => updateField('image', '')}
+                    className="border-t border-surface-border px-3 py-2 text-xs font-bold text-rose-700 hover:underline">Remove uploaded image</button>}
+                </div>
+              )}
             </div>
             <div>
               <label htmlFor="product-origin" className="mb-1.5 block text-xs font-bold text-ink">
@@ -351,7 +433,7 @@ export function AdminProductFormPage() {
         {actionError && <Alert tone="error" title="Could not save the product">{actionError}</Alert>}
 
         <div className="flex flex-wrap gap-3">
-          <Button type="submit" disabled={isSubmitting}>
+          <Button type="submit" disabled={isSubmitting || uploading}>
             <Save className="h-4 w-4" aria-hidden="true" />
             {isEdit ? 'Save changes' : 'Create product'}
           </Button>

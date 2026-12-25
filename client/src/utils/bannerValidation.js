@@ -24,6 +24,34 @@ export function isValidBannerDestination(value) {
   }
 }
 
+export const isValidHeroDestination = (value) => {
+  const trimmed = typeof value === 'string' ? value.trim() : '';
+  if (!trimmed) return true;
+  if (trimmed.startsWith('/') && !trimmed.startsWith('//')) return true;
+  if (trimmed.startsWith('#')) return /^#[A-Za-z][A-Za-z0-9_-]*$/.test(trimmed);
+  try {
+    const url = new URL(trimmed);
+    return ['http:', 'https:'].includes(url.protocol);
+  } catch {
+    return false;
+  }
+};
+
+export function resolveHeroLink(destination) {
+  const trimmed = typeof destination === 'string' ? destination.trim() : '';
+  if (!trimmed) return null;
+  if ((trimmed.startsWith('/') && !trimmed.startsWith('//')) || trimmed.startsWith('#')) {
+    return { kind: 'internal', href: trimmed };
+  }
+  try {
+    const url = new URL(trimmed);
+    if (['http:', 'https:'].includes(url.protocol)) return { kind: 'external', href: url.toString() };
+  } catch {
+    // Ignore malformed destinations.
+  }
+  return null;
+}
+
 /** Returns { kind: 'internal' | 'external' | null, href } for safe banner navigation. */
 export function resolveBannerLink(destination) {
   const trimmed = typeof destination === 'string' ? destination.trim() : '';

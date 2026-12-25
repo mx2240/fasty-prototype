@@ -1,6 +1,7 @@
 import { catalogRepository } from '../repositories/catalogRepository.js';
 import { promotionRepository } from '../repositories/promotionRepository.js';
 import { bannerRepository } from '../repositories/bannerRepository.js';
+import { storeSettingRepository } from '../repositories/storeSettingRepository.js';
 import { sendSuccess } from '../utils/ApiResponse.js';
 import { asyncHandler } from '../utils/asyncHandler.js';
 import { notFound } from '../utils/ApiError.js';
@@ -35,4 +36,9 @@ export const getStorefrontPromotions = asyncHandler(async (_req, res) => {
 export const getStorefrontBanners = asyncHandler(async (_req, res) => {
   const banners = await bannerRepository.listActive();
   sendSuccess(res, { data: banners, meta: { count: banners.length } });
+});
+
+/** Public hero settings contain only customer-facing presentation fields. */
+export const getStorefrontHero = asyncHandler(async (_req, res) => {
+  sendSuccess(res, { data: await storeSettingRepository.getHero() });
 });

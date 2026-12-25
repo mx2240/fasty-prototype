@@ -12,7 +12,7 @@ import {
   Sparkles,
   Warehouse
 } from 'lucide-react';
-import { getHealth, getProducts as fetchProducts, getStorefrontPromotions, getStorefrontBanners } from '../api/endpoints.js';
+import { getHealth, getProducts as fetchProducts, getStorefrontPromotions, getStorefrontBanners, getStorefrontHero } from '../api/endpoints.js';
 import { HeroBasket } from '../components/catalog/HeroBasket.jsx';
 import { ProductCard } from '../components/catalog/ProductCard.jsx';
 import { ThemeSwitcher } from '../components/theme/ThemeSwitcher.jsx';
@@ -25,13 +25,35 @@ import { Spinner } from '../components/ui/Spinner.jsx';
 import { CATEGORY_VISUALS, CURATED_SECTIONS, STOREFRONT_IMAGE_ASSETS } from '../config/storefront.js';
 import { useApi } from '../hooks/useApi.js';
 import { formatGhs } from '../utils/cartMath.js';
-import { resolveBannerLink } from '../utils/bannerValidation.js';
+import { resolveBannerLink, resolveHeroLink } from '../utils/bannerValidation.js';
 
 const MODULES = [
   { title: 'Admin Dashboard', icon: LayoutDashboard, summary: 'Catalogue, theme, orders and business overview.', to: '/admin' },
   { title: 'Warehouse Dashboard', icon: Warehouse, summary: 'Pick, pack and hand off demo orders.', to: '/warehouse' },
   { title: 'Rider Dashboard', icon: Bike, summary: 'Assignments and delivery status updates.', to: '/rider' }
 ];
+
+const DEFAULT_HERO = {
+  badgeText: 'Kumasi launch · Interactive prototype',
+  headline: 'Fresh groceries,',
+  highlightedHeadline: 'moving at FASTY speed.',
+  description: 'Explore a fictional Kumasi grocery catalogue, build your basket and place a simulated order. A clean, modern shopping experience built for the next stage of FASTY.',
+  primaryButtonText: 'Shop groceries',
+  primaryButtonDestination: '/shop',
+  secondaryButtonText: 'How the demo works',
+  secondaryButtonDestination: '#demo-flow',
+  image: '',
+  isActive: true
+};
+
+function HeroAction({ destination, children, variant = 'primary' }) {
+  const link = resolveHeroLink(destination);
+  if (!link) return <Button variant={variant} size="lg" disabled>{children}</Button>;
+  if (link.kind === 'external') {
+    return <a href={link.href} target="_blank" rel="noreferrer"><Button variant={variant} size="lg">{children}</Button></a>;
+  }
+  return <Link to={link.href}><Button variant={variant} size="lg">{children}</Button></Link>;
+}
 
 function byIds(products, ids) {
   const map = new Map();
@@ -56,6 +78,7 @@ export function HomePage() {
   const catalogue = useApi(fetchProducts);
   const promotions = useApi(getStorefrontPromotions);
   const banners = useApi(getStorefrontBanners);
+  const hero = useApi(getStorefrontHero);
   const storefrontOffersReady = !promotions.isLoading && !promotions.error && !banners.isLoading && !banners.error;
 
   const products = useMemo(() => catalogue.data || [], [catalogue.data]);
@@ -74,6 +97,7 @@ export function HomePage() {
   const popular = useMemo(() => byIds(products, CURATED_SECTIONS.popular), [products]);
   const offers = useMemo(() => byIds(products, CURATED_SECTIONS.offers), [products]);
   const recommended = useMemo(() => selectRecommendedProducts(products), [products]);
+  const heroContent = { ...DEFAULT_HERO, ...(hero.data || {}) };
   const fresh = useMemo(
     () => products.filter((product) => product.category === 'Fresh Produce'),
     [products]
@@ -81,34 +105,28 @@ export function HomePage() {
 
   return (
     <div className="mx-auto max-w-7xl space-y-14 px-4 py-6 sm:px-6 lg:px-8">
-      {/* Hero */}
-      <section className="hero-glow relative overflow-hidden rounded-[2rem] border border-surface-border px-6 py-9 sm:px-10 sm:py-12 lg:px-14 lg:py-14">
+      {/* Editable promotional hero. It falls back to the prototype copy if the API is unavailable. */}
+      {heroContent.isActive !== false && <section className="hero-glow relative overflow-hidden rounded-[2rem] border border-surface-border px-6 py-9 sm:px-10 sm:py-12 lg:px-14 lg:py-14">
         <div className="relative grid items-center gap-10 lg:grid-cols-[1.05fr_0.95fr]">
           <div className="animate-rise">
             <Badge tone="brand">
               <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
-              Kumasi launch · Interactive prototype
+              {heroContent.badgeText}
             </Badge>
             <h1 className="mt-5 text-4xl font-extrabold leading-[1.08] tracking-tight text-ink sm:text-5xl lg:text-[3.5rem]">
-              Fresh groceries,{' '}
-              <span className="text-brand">moving at FASTY speed.</span>
+              {heroContent.headline}{' '}
+              <span className="text-brand">{heroContent.highlightedHeadline}</span>
             </h1>
             <p className="mt-4 max-w-xl text-base leading-relaxed text-ink-muted">
-              Explore a fictional Kumasi grocery catalogue, build your basket and place a simulated
-              order. A clean, modern shopping experience built for the next stage of FASTY.
+              {heroContent.description}
             </p>
             <div className="mt-7 flex flex-wrap items-center gap-3">
-              <Link to="/shop">
-                <Button size="lg">
-                  Shop groceries
-                  <ArrowRight className="h-4 w-4" aria-hidden="true" />
-                </Button>
-              </Link>
-              <a href="#demo-flow">
-                <Button variant="outline" size="lg">
-                  How the demo works
-                </Button>
-              </a>
+              <HeroAction destination={heroContent.primaryButtonDestination}>
+                {heroContent.primaryButtonText} <ArrowRight className="h-4 w-4" aria-hidden="true" />
+              </HeroAction>
+              <HeroAction destination={heroContent.secondaryButtonDestination} variant="outline">
+                {heroContent.secondaryButtonText}
+              </HeroAction>
             </div>
             <div className="mt-8 flex flex-wrap gap-x-6 gap-y-2 text-xs font-semibold text-ink-muted">
               <span><strong className="text-ink">{products.length || 12}</strong> sample groceries</span>
@@ -118,9 +136,13 @@ export function HomePage() {
             </div>
           </div>
 
-          <HeroBasket products={products} />
+          {heroContent.image ? (
+            <img src={heroContent.image} alt="" className="max-h-80 w-full rounded-3xl object-cover shadow-card" />
+          ) : (
+            <HeroBasket products={products} />
+          )}
         </div>
-      </section>
+      </section>}
 
       {/* Prototype trust strip */}
       <section aria-label="Prototype information">
