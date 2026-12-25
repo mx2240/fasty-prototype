@@ -33,7 +33,11 @@ const MODULES = [
 ];
 
 function byIds(products, ids) {
-  const map = new Map(products.map((product) => [product.id, product]));
+  const map = new Map();
+  for (const product of products) {
+    map.set(product.id, product);
+    if (product.slug) map.set(product.slug, product);
+  }
   return ids.map((id) => map.get(id)).filter(Boolean);
 }
 

@@ -53,16 +53,12 @@ export const CATEGORY_VISUALS = {
 
 export const CURATED_SECTIONS = {
   popular: [
-    'prd-plantain',
-    'prd-tomatoes',
-    'prd-eggs',
-    'prd-rice',
-    'prd-milo',
-    'prd-water',
-    'prd-indomie',
-    'prd-palmoil'
+    'ripe-plantain',
+    'fresh-tomatoes',
+    'farm-eggs',
+    'long-grain-rice'
   ],
-  offers: ['prd-rice', 'prd-palmoil', 'prd-eggs', 'prd-milo'],
+  offers: ['long-grain-rice', 'pure-palm-oil', 'farm-eggs', 'milo-drink'],
   recommended: ['prd-onions', 'prd-maize', 'prd-cassava', 'prd-soap']
 };
 
