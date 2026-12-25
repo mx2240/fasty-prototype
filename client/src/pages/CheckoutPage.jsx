@@ -19,11 +19,18 @@ import { Badge } from '../components/ui/Badge.jsx';
 import { Button } from '../components/ui/Button.jsx';
 import { Card } from '../components/ui/Card.jsx';
 import { Spinner } from '../components/ui/Spinner.jsx';
-import { SAMPLE_DELIVERY_AREAS } from '../config/storefront.js';
 import { useCart } from '../context/CartContext.jsx';
 import { useToast } from '../context/ToastContext.jsx';
 import { useTheme } from '../theme/ThemeProvider.jsx';
 import { formatGhs } from '../utils/cartMath.js';
+import {
+  FALLBACK_CHECKOUT_CONFIG,
+  FALLBACK_PAYMENT_METHODS,
+  createInitialCheckoutForm,
+  loadCheckoutConfig,
+  updateCheckoutField,
+  validateCheckoutForm
+} from '../utils/checkoutForm.js';
 import { rememberOrder } from '../utils/orderStorage.js';
 
 const PAYMENT_ICONS = {
@@ -50,46 +57,91 @@ export function CheckoutPage() {
     setAppliedPromo
   } = useCart();
 
-  const [config, setConfig] = useState(null);
+  const [config, setConfig] = useState(() => FALLBACK_CHECKOUT_CONFIG);
   const [configError, setConfigError] = useState(null);
   const [configLoading, setConfigLoading] = useState(true);
-  const [form, setForm] = useState(() => ({
-    customerName: demoUser ? demoUser.name.split(' (')[0] : '',
-    customerPhone: '',
-    fulfilmentMethod: 'delivery',
-    deliveryArea,
-    deliveryAddress: '',
-    notes: '',
-    paymentMethod: 'momo_mtn_simulated'
-  }));
+  const [form, setForm] = useState(() => createInitialCheckoutForm({ demoUser, deliveryArea }));
   const [errors, setErrors] = useState({});
   const [submitError, setSubmitError] = useState(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
 
-  const areas = config?.sampleDeliveryAreas || SAMPLE_DELIVERY_AREAS;
-  const methods = config?.paymentMethods || [];
+  useEffect(() => {
+    let cancelled = false;
+    const controller = new AbortController();
+    setConfigLoading(true);
+
+    loadCheckoutConfig(({ signal } = {}) => getCheckoutConfig({ signal }), {
+      signal: controller.signal
+    })
+      .then((result) => {
+        if (cancelled) return;
+        setConfig(result.config);
+        setConfigError(result.error);
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        setConfig(FALLBACK_CHECKOUT_CONFIG);
+        setConfigError(err?.message || 'Checkout configuration could not be loaded.');
+      })
+      .finally(() => {
+        if (!cancelled) setConfigLoading(false);
+      });
+
+    return () => {
+      cancelled = true;
+      controller.abort();
+    };
+  }, []);
+
+  useEffect(() => {
+    setForm((current) => updateCheckoutField(current, 'deliveryArea', deliveryArea));
+  }, [deliveryArea]);
+
+  useEffect(() => {
+    if (!demoUser) return;
+    setForm((current) => {
+      let next = current;
+      if (!current.customerName.trim() && typeof demoUser.name === 'string') {
+        next = updateCheckoutField(next, 'customerName', demoUser.name.split(' (')[0]);
+      }
+      if (!current.customerPhone.trim() && typeof demoUser.phone === 'string') {
+        next = updateCheckoutField(next, 'customerPhone', demoUser.phone);
+      }
+      return next;
+    });
+  }, [demoUser]);
+
+  useEffect(() => {
+    const options = config?.paymentMethods?.length
+      ? config.paymentMethods
+      : FALLBACK_PAYMENT_METHODS;
+    setForm((current) =>
+      options.some((method) => method.id === current.paymentMethod)
+        ? current
+        : updateCheckoutField(current, 'paymentMethod', options[0]?.id || '')
+    );
+  }, [config]);
+
+  const updateField = (field, value) => {
+    setForm((current) => updateCheckoutField(current, field, value));
+    setErrors((current) => {
+      if (!Object.prototype.hasOwnProperty.call(current, field)) return current;
+      const next = { ...current };
+      delete next[field];
+      return next;
+    });
+    if (field === 'deliveryArea') setDeliveryArea(value);
+  };
+
+  const areas = config?.sampleDeliveryAreas || FALLBACK_CHECKOUT_CONFIG.sampleDeliveryAreas;
+  const methods = config?.paymentMethods?.length
+    ? config.paymentMethods
+    : FALLBACK_PAYMENT_METHODS;
   const fee = form.fulfilmentMethod === 'delivery' ? deliveryFeeGhs : 0;
   const discountGhs = appliedPromo?.discountAmountGhs || 0;
   const total = Math.round((subtotalGhs - discountGhs + fee + Number.EPSILON) * 100) / 100;
 
-  const validate = () => {
-    const nextErrors = {};
-    if (form.customerName.trim().length < 2) {
-      nextErrors.customerName = 'Enter a fictional customer name (at least 2 characters).';
-    }
-    if (form.customerPhone.trim().length < 7 || !/^[0-9+\s()-]+$/.test(form.customerPhone.trim())) {
-      nextErrors.customerPhone = 'Enter a sample phone number using digits, spaces, +, - or parentheses.';
-    }
-    if (form.fulfilmentMethod === 'delivery') {
-      if (!form.deliveryArea) nextErrors.deliveryArea = 'Select a sample delivery area.';
-      if (form.deliveryAddress.trim().length < 5) {
-        nextErrors.deliveryAddress = 'Enter a sample delivery address (at least 5 characters).';
-      }
-    }
-    if (!form.paymentMethod) nextErrors.paymentMethod = 'Choose a simulated payment option.';
-    if (lines.length === 0) nextErrors.items = 'Your basket is empty.';
-    return nextErrors;
-  };
+  const validate = () => validateCheckoutForm({ form, lines, paymentMethods: methods });
 
   const handleSubmit = async (event) => {
     event.preventDefault();

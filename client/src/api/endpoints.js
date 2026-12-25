@@ -15,7 +15,8 @@ export const getProductById = (id, signal) =>
 
 export const getCategories = () => apiRequest('/catalog/categories');
 
-export const getCheckoutConfig = () => apiRequest('/orders/config');
+export const getCheckoutConfig = ({ signal } = {}) =>
+  apiRequest('/orders/config', { signal });
 
 export const validatePromoCode = (payload) =>
   apiRequest('/orders/promo/validate', { method: 'POST', body: payload });
