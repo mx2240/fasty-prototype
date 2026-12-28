@@ -98,6 +98,10 @@ const orderSchema = new mongoose.Schema(
       pickupPinUsedAt: Date,
       pickupVerifiedBy: String,
       pickupVerifiedAt: Date,
+      qrReference: { type: String, default: '' },
+      qrGeneratedAt: Date,
+      qrVerifiedAt: Date,
+      qrVerifiedBy: String,
       bags: [{
         bagId: { type: String, required: true },
         sequence: { type: Number, required: true },
@@ -123,6 +127,8 @@ const orderSchema = new mongoose.Schema(
       deliveredAt: Date,
       deliveryPin: { type: String, default: '' },
       deliveryPinUsedAt: Date,
+      qrVerifiedAt: Date,
+      qrVerifiedBy: String,
       issueType: { type: String, default: '' },
       issueNote: { type: String, default: '' },
       issueAt: Date

@@ -179,7 +179,7 @@ describe('admin products', () => {
     assert.equal(payload.data.reserved, 0);
     assert.equal(payload.data.lowStockThreshold, 5);
     assert.equal(payload.data.image, '');
-    assert.equal(payload.data.barcode, '');
+    assert.match(payload.data.barcode, /^\d{8,14}$/);
     assert.equal(payload.data.sku, '');
     assert.equal(payload.data.isActive, true);
   });
@@ -192,6 +192,22 @@ describe('admin products', () => {
     });
     assert.equal(status, 409);
     assert.equal(payload.success, false);
+  });
+
+  it('validates barcode values and prevents duplicate assignments', async () => {
+    const first = await request('/admin/products', {
+      method: 'POST',
+      token: adminToken,
+      body: { name: 'Barcode Mango', category: 'Pantry', unit: 'piece', priceGhs: 4, barcode: '123' }
+    });
+    assert.equal(first.status, 400);
+    const barcode = (await request('/catalog/prd-plantain')).payload.data.barcode;
+    const duplicate = await request('/admin/products', {
+      method: 'POST',
+      token: adminToken,
+      body: { name: 'Duplicate Barcode', category: 'Pantry', unit: 'piece', priceGhs: 4, barcode }
+    });
+    assert.equal(duplicate.status, 409);
   });
 
   it('persists image URLs and supported uploaded-image data, and rejects unsafe image values', async () => {

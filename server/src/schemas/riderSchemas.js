@@ -9,7 +9,14 @@ export const orderParam = z.object({ params: z.object({ orderNumber: z.string().
 export const claim = z.object({ params: orderParam.shape.params });
 export const collect = z.object({
   params: orderParam.shape.params,
-  body: z.object({ bagIds: z.array(z.string().trim().min(1)).min(1) })
+  body: z.object({
+    bagIds: z.array(z.string().trim().min(1)).min(1),
+    qrReference: z.string().trim().min(1).max(200).optional()
+  })
+});
+export const qrVerification = z.object({
+  params: orderParam.shape.params,
+  body: z.object({ reference: z.string().trim().min(1).max(200) })
 });
 export const deliver = z.object({
   params: orderParam.shape.params,

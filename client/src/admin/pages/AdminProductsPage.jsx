@@ -114,6 +114,7 @@ export function AdminProductsPage() {
                   <th className="px-4 py-3">Product</th>
                   <th className="px-4 py-3">Category</th>
                   <th className="px-4 py-3">Unit</th>
+                  <th className="px-4 py-3">Barcode</th>
                   <th className="px-4 py-3">Price</th>
                   <th className="px-4 py-3">Stock</th>
                   <th className="px-4 py-3">Status</th>
@@ -129,6 +130,7 @@ export function AdminProductsPage() {
                       <td className="px-4 py-3 font-semibold text-ink">{product.name}</td>
                       <td className="px-4 py-3 text-ink-muted">{product.category}</td>
                       <td className="px-4 py-3 text-ink-muted">{product.unit}</td>
+                      <td className="px-4 py-3 font-mono text-xs text-ink-muted">{product.barcode || '—'}</td>
                       <td className="px-4 py-3 tabular-nums text-ink">{formatGhs(Number(product.priceGhs) || 0)}</td>
                       <td className="px-4 py-3 tabular-nums text-ink">{product.stock}</td>
                       <td className="px-4 py-3">

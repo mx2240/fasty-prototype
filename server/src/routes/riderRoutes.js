@@ -12,6 +12,7 @@ router.post('/available-orders/:orderNumber/claim', validate(s.claim), c.claimOr
 router.get('/deliveries', validate(s.assignedQuery), c.listDeliveries);
 router.get('/deliveries/:orderNumber', validate(s.orderParam), c.getDelivery);
 router.post('/deliveries/:orderNumber/collect', validate(s.collect), c.collect);
+router.post('/deliveries/:orderNumber/verify-qr', validate(s.qrVerification), c.verifyQr);
 router.post('/deliveries/:orderNumber/deliver', validate(s.deliver), c.deliver);
 router.post('/deliveries/:orderNumber/issue', validate(s.issue), c.issue);
 router.get('/activity', c.activity);

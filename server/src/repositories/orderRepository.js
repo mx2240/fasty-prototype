@@ -8,7 +8,7 @@ const normalize = (doc, { includePickupPin = false } = {}) => {
   const { _id, __v, ...rest } = obj;
   const order = { ...rest, id: String(_id ?? obj.id ?? obj.orderNumber) };
   if (!includePickupPin && order.warehouse && typeof order.warehouse === 'object') {
-    const { pickupPin: _pickupPin, ...warehouse } = order.warehouse;
+    const { pickupPin: _pickupPin, qrReference: _qrReference, ...warehouse } = order.warehouse;
     order.warehouse = warehouse;
   }
   return order;

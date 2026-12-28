@@ -5,6 +5,7 @@ import { WarehouseActivity } from '../models/WarehouseActivity.js';
 import { memoryStore } from './memoryStore.js';
 import { inventoryRepository } from './inventoryRepository.js';
 import { badRequest, conflict, notFound } from '../utils/ApiError.js';
+import { generateQrReference, qrReferencesMatch } from '../utils/qr.js';
 
 const now = () => new Date().toISOString();
 const normalize = (doc) => {
@@ -164,6 +165,16 @@ export const warehouseRepository = {
     const index = order.items.findIndex((item) => item.productId === productId);
     if (index < 0) throw notFound('Product is not on this order');
     const item = order.items[index];
+    if (input.barcode) {
+      const { catalogRepository } = await import('./catalogRepository.js');
+      const scanned = await catalogRepository.findByBarcode(input.barcode);
+      if (!scanned || scanned.id !== item.productId) {
+        throw badRequest('Scanned product does not match this order item');
+      }
+    }
+    if (item.pickStatus !== 'pending') {
+      throw badRequest('This item has already been confirmed; duplicate scans are not counted');
+    }
     const issueType = input.issueType || '';
     const quantity = Number(input.quantity ?? item.quantity);
     if (!issueType && (!Number.isInteger(quantity) || quantity < 0 || quantity > item.quantity)) {
@@ -306,6 +317,12 @@ export const warehouseRepository = {
       patch['warehouse.pickupPinGeneratedAt'] = readyAt;
       patch['warehouse.pickupPinUsedAt'] = null;
     }
+    // The QR payload contains only this random reference. It is never derived
+    // from the order number or customer data.
+    patch['warehouse.qrReference'] = generateQrReference();
+    patch['warehouse.qrGeneratedAt'] = readyAt;
+    patch['warehouse.qrVerifiedAt'] = null;
+    patch['warehouse.qrVerifiedBy'] = '';
     const updated = await this.save(orderNumber, patch);
     await this.activity({ orderNumber, type: 'order_ready', message: `${user.name} marked the order ${stageLabel(stage).toLowerCase()}`, user });
     return updated;
@@ -450,5 +467,38 @@ export const warehouseRepository = {
     const updated = await this.save(orderNumber, { 'warehouse.handedOverAt': new Date() });
      await this.activity({ orderNumber, type: 'dispatch_handover', message: `${user.name} recorded dispatch handover for admin rider assignment`, user });
     return updated;
+  },
+
+  async verifyQr(reference, expectedOrderNumber, user) {
+    const records = env.dbMode === 'mongodb'
+      ? await Order.find({ 'warehouse.qrReference': { $exists: true, $ne: '' } }).lean()
+      : memoryStore.orders;
+    const orderRecord = records.find((item) => qrReferencesMatch(item.warehouse?.qrReference, reference));
+    if (!orderRecord) throw notFound('Unknown QR reference');
+    if (expectedOrderNumber && orderRecord.orderNumber !== expectedOrderNumber) {
+      throw badRequest('This QR code belongs to a different order');
+    }
+    const order = normalize(orderRecord);
+    if (!['ready_dispatch', 'ready_pickup'].includes(order.warehouse.stage)) {
+      throw badRequest('This order is not ready for QR verification');
+    }
+    if (order.warehouse.qrVerifiedAt) {
+      throw conflict('This QR code has already been verified by the warehouse');
+    }
+    const updated = await this.save(order.orderNumber, {
+      'warehouse.qrVerifiedAt': new Date(),
+      'warehouse.qrVerifiedBy': user.id
+    });
+    await this.activity({
+      orderNumber: order.orderNumber,
+      type: 'qr_verified_warehouse',
+      message: `${user.name} verified the delivery bag QR code`,
+      user
+    });
+    return {
+      orderNumber: updated.orderNumber,
+      qrVerifiedAt: updated.warehouse.qrVerifiedAt,
+      qrVerifiedBy: updated.warehouse.qrVerifiedBy
+    };
   }
 };

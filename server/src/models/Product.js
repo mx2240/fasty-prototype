@@ -9,7 +9,7 @@ const productSchema = new mongoose.Schema(
     priceGhs: { type: Number, required: true, min: 0 },
     stock: { type: Number, required: true, min: 0, default: 0 },
     sku: { type: String, default: '' },
-    barcode: { type: String, default: '' },
+    barcode: { type: String, default: '', trim: true, match: /^\d{8,14}$/ },
     reserved: { type: Number, default: 0, min: 0 },
     lowStockThreshold: { type: Number, default: 5, min: 0 },
     image: { type: String, default: '' },
@@ -21,6 +21,11 @@ const productSchema = new mongoose.Schema(
     isActive: { type: Boolean, default: true }
   },
   { timestamps: true }
+);
+
+productSchema.index(
+  { barcode: 1 },
+  { unique: true, partialFilterExpression: { barcode: { $type: 'string', $gt: '' } } }
 );
 
 export const Product = mongoose.model('Product', productSchema);

@@ -52,8 +52,13 @@ export const getDelivery = asyncHandler(async (req, res) => {
 });
 
 export const collect = asyncHandler(async (req, res) => sendSuccess(res, {
-  data: await riderRepository.collect(req.validated.params.orderNumber, req.demoUser.id, req.validated.body.bagIds, req.demoUser),
+  data: await riderRepository.collect(req.validated.params.orderNumber, req.demoUser.id, req.validated.body.bagIds, req.demoUser, req.validated.body.qrReference),
   message: 'Verified bags collected from warehouse'
+}));
+
+export const verifyQr = asyncHandler(async (req, res) => sendSuccess(res, {
+  data: await riderRepository.verifyQr(req.validated.params.orderNumber, req.demoUser.id, req.validated.body.reference, req.demoUser),
+  message: 'QR code verified for the assigned delivery'
 }));
 
 export const deliver = asyncHandler(async (req, res) => sendSuccess(res, {

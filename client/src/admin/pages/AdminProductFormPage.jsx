@@ -334,8 +334,12 @@ export function AdminProductFormPage() {
                 type="text"
                 value={form.barcode}
                 onChange={(event) => updateField('barcode', event.target.value)}
+                inputMode="numeric"
+                pattern="[0-9]{8,14}"
+                placeholder="Leave blank to generate"
                 className="h-11 w-full rounded-xl border border-surface-border bg-surface-alt px-3 text-sm font-semibold text-ink focus:border-brand focus:bg-surface-card"
               />
+              <p className="mt-1 text-[11px] text-ink-muted">8–14 digits. A unique barcode is generated when blank.</p>
             </div>
             <div>
               <label htmlFor="product-emoji" className="mb-1.5 block text-xs font-bold text-ink">

@@ -197,6 +197,10 @@ export const claimWarehouseOrder = (orderNumber, token) =>
   warehouse(`/orders/${encodeURIComponent(orderNumber)}/claim`, { method: 'POST' }, token);
 export const pickWarehouseItem = (orderNumber, productId, body, token) =>
   warehouse(`/orders/${encodeURIComponent(orderNumber)}/pick/${encodeURIComponent(productId)}`, { method: 'POST', body }, token);
+export const lookupWarehouseBarcode = (barcode, token) =>
+  warehouse(`/barcodes/${encodeURIComponent(barcode)}`, {}, token);
+export const scanWarehouseBarcode = (barcode, orderNumber, token) =>
+  warehouse('/scan', { method: 'POST', body: { barcode, orderNumber } }, token);
 export const finishWarehousePicking = (orderNumber, token) =>
   warehouse(`/orders/${encodeURIComponent(orderNumber)}/finish-picking`, { method: 'POST' }, token);
 export const startWarehousePacking = (orderNumber, token) =>
@@ -213,6 +217,8 @@ export const completeWarehousePickup = (orderNumber, verification, token) =>
   warehouse(`/orders/${encodeURIComponent(orderNumber)}/pickup`, { method: 'POST', body: { verification } }, token);
 export const recordWarehouseHandover = (orderNumber, token) =>
   warehouse(`/orders/${encodeURIComponent(orderNumber)}/handover`, { method: 'POST' }, token);
+export const verifyWarehouseQr = (reference, orderNumber, token) =>
+  warehouse('/qr/verify', { method: 'POST', body: { reference, orderNumber } }, token);
 export const listWarehouseInventory = (params = {}, token) =>
   warehouse(`/inventory?${new URLSearchParams(params)}`, {}, token);
 export const adjustWarehouseInventory = (productId, body, token) =>
@@ -232,8 +238,13 @@ export const listRiderDeliveries = (params = {}, token) =>
   rider(`/deliveries?${new URLSearchParams(params)}`, {}, token);
 export const getRiderDelivery = (orderNumber, token) =>
   rider(`/deliveries/${encodeURIComponent(orderNumber)}`, {}, token);
-export const collectRiderDelivery = (orderNumber, bagIds, token) =>
-  rider(`/deliveries/${encodeURIComponent(orderNumber)}/collect`, { method: 'POST', body: { bagIds } }, token);
+export const collectRiderDelivery = (orderNumber, bagIds, token, qrReference) =>
+  rider(`/deliveries/${encodeURIComponent(orderNumber)}/collect`, {
+    method: 'POST',
+    body: { bagIds, ...(qrReference ? { qrReference } : {}) }
+  }, token);
+export const verifyRiderQr = (orderNumber, reference, token) =>
+  rider(`/deliveries/${encodeURIComponent(orderNumber)}/verify-qr`, { method: 'POST', body: { reference } }, token);
 export const completeRiderDelivery = (orderNumber, pin, token) =>
   rider(`/deliveries/${encodeURIComponent(orderNumber)}/deliver`, { method: 'POST', body: { pin } }, token);
 export const reportRiderIssue = (orderNumber, body, token) =>

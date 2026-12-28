@@ -4,6 +4,7 @@ import { memoryStore } from './memoryStore.js';
 import { productView } from '../utils/availability.js';
 import { ApiError } from '../utils/ApiError.js';
 import { badRequest, notFound } from '../utils/ApiError.js';
+import { barcodeFromSeed, isValidBarcode, normalizeBarcode } from '../utils/barcode.js';
 
 const isObjectId = (value) => /^[a-f\d]{24}$/i.test(String(value));
 const idFilter = (id) => (isObjectId(id)
@@ -26,8 +27,39 @@ const matchesSearch = (product, term) =>
   product.name.toLowerCase().includes(term) ||
   product.category.toLowerCase().includes(term);
 
+const ensureMemoryBarcodes = () => {
+  const used = new Set(memoryStore.products.map((product) => normalizeBarcode(product.barcode)).filter(Boolean));
+  for (const product of memoryStore.products) {
+    if (!product.barcode) {
+      product.barcode = barcodeFromSeed(product.id || product.slug || product.name, used);
+      used.add(product.barcode);
+    }
+  }
+};
+
+const validateBarcodeInput = (value) => {
+  const barcode = normalizeBarcode(value);
+  if (barcode && !isValidBarcode(barcode)) throw badRequest('Barcode must contain 8 to 14 digits');
+  return barcode;
+};
+
+const ensureMongoBarcodes = async () => {
+  if (env.dbMode !== 'mongodb') return;
+  const missing = await Product.find({ $or: [{ barcode: '' }, { barcode: null }, { barcode: { $exists: false } }] })
+    .select('_id slug name barcode').lean();
+  if (!missing.length) return;
+  const used = new Set((await Product.find({ barcode: { $gt: '' } }).select('barcode').lean()).map((item) => item.barcode));
+  for (const product of missing) {
+    const barcode = barcodeFromSeed(product._id.toString() || product.slug || product.name, used);
+    await Product.updateOne({ _id: product._id }, { $set: { barcode } });
+    used.add(barcode);
+  }
+};
+
 export const catalogRepository = {
   async list({ category, search } = {}) {
+    await ensureMongoBarcodes();
+    if (env.dbMode !== 'mongodb') ensureMemoryBarcodes();
     if (env.dbMode === 'mongodb') {
       const filter = { isActive: true };
       if (category) filter.category = category;
@@ -55,6 +87,8 @@ export const catalogRepository = {
   },
 
   async findById(id) {
+    await ensureMongoBarcodes();
+    if (env.dbMode !== 'mongodb') ensureMemoryBarcodes();
     if (env.dbMode === 'mongodb') {
       const doc = await Product.findOne(idFilter(id)).lean();
       return doc ? normalize(doc) : null;
@@ -64,6 +98,7 @@ export const catalogRepository = {
   },
 
   async findBySlug(slug) {
+    await ensureMongoBarcodes();
     if (env.dbMode === 'mongodb') {
       const doc = await Product.findOne({ slug }).lean();
       return doc ? productView(doc) : null;
@@ -72,10 +107,24 @@ export const catalogRepository = {
     return product ? productView(product) : null;
   },
 
+  async findByBarcode(value) {
+    const barcode = normalizeBarcode(value);
+    if (!isValidBarcode(barcode)) throw badRequest('Barcode must contain 8 to 14 digits');
+    await ensureMongoBarcodes();
+    if (env.dbMode === 'mongodb') {
+      const doc = await Product.findOne({ barcode }).lean();
+      return doc ? productView(doc) : null;
+    }
+    ensureMemoryBarcodes();
+    const product = memoryStore.products.find((item) => item.barcode === barcode);
+    return product ? productView(product) : null;
+  },
+
   /**
    * Admin product list: all products (active and inactive), with search and category filters.
    */
   async listAdmin({ search, category } = {}) {
+    if (env.dbMode !== 'mongodb') ensureMemoryBarcodes();
     if (env.dbMode === 'mongodb') {
       const filter = {};
       if (category) filter.category = category;
@@ -107,6 +156,17 @@ export const catalogRepository = {
     const clash = await this.findBySlug(data.slug);
     if (clash) {
       throw new ApiError(409, 'A product with this slug already exists');
+    }
+    data.barcode = validateBarcodeInput(data.barcode) || '';
+    const barcodeExists = data.barcode && (env.dbMode === 'mongodb'
+      ? await Product.exists({ barcode: data.barcode })
+      : (ensureMemoryBarcodes(), memoryStore.products.some((product) => product.barcode === data.barcode)));
+    if (barcodeExists) throw new ApiError(409, 'A product with this barcode already exists');
+    if (!data.barcode) {
+      const used = env.dbMode === 'mongodb'
+        ? new Set((await Product.find({ barcode: { $nin: ['', null] } }).select('barcode').lean()).map((item) => item.barcode))
+        : (ensureMemoryBarcodes(), new Set(memoryStore.products.map((product) => product.barcode)));
+      data.barcode = barcodeFromSeed(data.id || data.slug || data.name, used);
     }
 
     const record = {
@@ -143,21 +203,44 @@ export const catalogRepository = {
     if (!patch || Object.keys(patch).length === 0) {
       throw badRequest('At least one field is required');
     }
+    const nextPatch = { ...patch };
+    if (Object.prototype.hasOwnProperty.call(nextPatch, 'barcode')) {
+      nextPatch.barcode = validateBarcodeInput(nextPatch.barcode);
+    }
     if (env.dbMode === 'mongodb') {
       const doc = await Product.findOne(idFilter(id));
       if (!doc) throw notFound('Product not found');
-      doc.set(patch);
+      if (Object.prototype.hasOwnProperty.call(nextPatch, 'barcode') && !nextPatch.barcode) {
+        const used = new Set((await Product.find({ barcode: { $gt: '' }, _id: { $ne: doc._id } })
+          .select('barcode').lean()).map((item) => item.barcode));
+        nextPatch.barcode = barcodeFromSeed(doc._id.toString() || doc.slug || doc.name, used);
+      }
+      if (nextPatch.barcode && await Product.exists({ barcode: nextPatch.barcode, _id: { $ne: doc._id } })) {
+        throw new ApiError(409, 'A product with this barcode already exists');
+      }
+      doc.set(nextPatch);
       const updated = await doc.save();
       return productView(updated);
     }
 
     const record = memoryStore.products.find((p) => p.id === id || p.slug === id);
     if (!record) throw notFound('Product not found');
+    if (Object.prototype.hasOwnProperty.call(nextPatch, 'barcode') && !nextPatch.barcode) {
+      ensureMemoryBarcodes();
+      nextPatch.barcode = barcodeFromSeed(record.id || record.slug || record.name,
+        new Set(memoryStore.products.filter((product) => product.id !== record.id).map((product) => product.barcode)));
+    }
+    if (nextPatch.barcode) {
+      ensureMemoryBarcodes();
+      const clash = memoryStore.products.some((product) =>
+        product.barcode === nextPatch.barcode && product.id !== record.id);
+      if (clash) throw new ApiError(409, 'A product with this barcode already exists');
+    }
     if (patch.slug && patch.slug !== record.slug) {
       const clash = memoryStore.products.find((p) => p.slug === patch.slug && p.id !== record.id);
       if (clash) throw new ApiError(409, 'A product with this slug already exists');
     }
-    Object.assign(record, patch);
+    Object.assign(record, nextPatch);
     return productView(record);
   }
 };

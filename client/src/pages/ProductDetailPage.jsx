@@ -151,6 +151,9 @@ export function ProductDetailPage() {
               {outOfStock ? 'Unavailable' : `${product.stock} units in sample stock`}
             </span>
           </div>
+          <p className="mt-3 text-xs text-ink-muted">
+            Product barcode: <span className="font-mono font-bold text-ink">{product.barcode || 'Not assigned'}</span>
+          </p>
 
           <Card className="mt-7 p-5">
             <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">

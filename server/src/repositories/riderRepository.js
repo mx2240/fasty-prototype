@@ -6,6 +6,7 @@ import { userRepository } from './userRepository.js';
 import { warehouseRepository } from './warehouseRepository.js';
 import { inventoryRepository } from './inventoryRepository.js';
 import { badRequest, conflict, forbidden, notFound } from '../utils/ApiError.js';
+import { qrReferencesMatch } from '../utils/qr.js';
 
 const normalize = (doc) => {
   if (!doc) return null;
@@ -193,13 +194,19 @@ export const riderRepository = {
     });
     return updated;
   },
-  async collect(orderNumber, riderId, bagIds, user) {
+  async collect(orderNumber, riderId, bagIds, user, qrReference) {
     const order = await this.get(orderNumber);
     if (!order) throw notFound('Order not found');
     if (order.status === 'cancelled') throw badRequest('Cancelled orders cannot be collected');
     if (order.rider?.riderId !== riderId) throw forbidden('This delivery is not assigned to you');
     if (order.rider.status !== 'assigned') throw badRequest('This delivery cannot be collected in its current state');
     if (!order.warehouse.handedOverAt) throw badRequest('Warehouse handover has not been recorded');
+    if (qrReference) {
+      if (!qrReferencesMatch(order.warehouse.qrReference, qrReference)) {
+        throw badRequest('This QR code does not belong to the assigned order');
+      }
+      if (order.rider.qrVerifiedAt) throw conflict('This order QR code has already been verified by this rider');
+    }
     const expected = (order.warehouse.bags || []).map((bag) => bag.bagId).sort();
     const received = [...new Set(bagIds)].sort();
     if (expected.length !== received.length || expected.some((id, index) => id !== received[index])) {
@@ -208,12 +215,34 @@ export const riderRepository = {
     const updated = await this.save(orderNumber, {
       status: 'out_for_delivery',
       'rider.status': 'collected',
-      'rider.collectedAt': new Date()
+      'rider.collectedAt': new Date(),
+      ...(qrReference ? { 'rider.qrVerifiedAt': new Date(), 'rider.qrVerifiedBy': riderId } : {})
     });
     await warehouseRepository.activity({
       orderNumber,
       type: 'rider_collected',
       message: `${user.name} collected ${expected.length} verified bag(s)`,
+      user
+    });
+    return updated;
+  },
+  async verifyQr(orderNumber, riderId, reference, user) {
+    const order = await this.get(orderNumber);
+    if (!order) throw notFound('Delivery not found');
+    if (order.rider?.riderId !== riderId) throw forbidden('This delivery is not assigned to you');
+    if (order.rider.status !== 'assigned') throw badRequest('QR verification is only available before collection');
+    if (!qrReferencesMatch(order.warehouse?.qrReference, reference)) {
+      throw badRequest('This QR code does not belong to the assigned order');
+    }
+    if (order.rider.qrVerifiedAt) throw conflict('This order QR code has already been verified by this rider');
+    const updated = await this.save(orderNumber, {
+      'rider.qrVerifiedAt': new Date(),
+      'rider.qrVerifiedBy': riderId
+    });
+    await warehouseRepository.activity({
+      orderNumber,
+      type: 'qr_verified_rider',
+      message: `${user.name} verified the assigned delivery bag QR code`,
       user
     });
     return updated;

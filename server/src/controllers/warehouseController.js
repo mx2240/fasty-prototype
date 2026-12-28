@@ -3,7 +3,7 @@ import { inventoryRepository } from '../repositories/inventoryRepository.js';
 import { warehouseRepository } from '../repositories/warehouseRepository.js';
 import { sendSuccess } from '../utils/ApiResponse.js';
 import { asyncHandler } from '../utils/asyncHandler.js';
-import { badRequest } from '../utils/ApiError.js';
+import { badRequest, notFound } from '../utils/ApiError.js';
 
 export const getOverview = asyncHandler(async (_req, res) => {
   const orders = await warehouseRepository.listOrders();
@@ -48,6 +48,41 @@ export const pickItem = asyncHandler(async (req, res) => sendSuccess(res, {
   data: await warehouseRepository.pickItem(req.validated.params.orderNumber, req.validated.params.productId, req.validated.body, req.demoUser)
 }));
 
+export const lookupBarcode = asyncHandler(async (req, res) => {
+  const product = await catalogRepository.findByBarcode(req.validated.params.barcode);
+  if (!product) throw notFound('No product found for this barcode');
+  sendSuccess(res, {
+    data: {
+      id: product.id,
+      name: product.name,
+      barcode: product.barcode,
+      sku: product.sku,
+      unit: product.unit,
+      shelfLocation: product.shelfLocation
+    }
+  });
+});
+
+export const scanBarcode = asyncHandler(async (req, res) => {
+  const product = await catalogRepository.findByBarcode(req.validated.body.barcode);
+  if (!product) throw notFound('No product found for this barcode');
+  let expected = null;
+  if (req.validated.body.orderNumber) {
+    const order = await warehouseRepository.getOrder(req.validated.body.orderNumber);
+    if (!order) throw badRequest('Order not found');
+    expected = order.items.find((item) => item.productId === product.id) || null;
+  }
+  sendSuccess(res, {
+    data: {
+      product: { id: product.id, name: product.name, barcode: product.barcode, sku: product.sku, unit: product.unit },
+      matchesExpectedItem: Boolean(expected),
+      expectedQuantity: expected?.quantity ?? 0,
+      pickedQuantity: expected?.pickedQuantity ?? 0,
+      pickStatus: expected?.pickStatus ?? 'not_on_order'
+    }
+  });
+});
+
 export const finishPicking = asyncHandler(async (req, res) => sendSuccess(res, {
   data: await warehouseRepository.finishPicking(req.validated.params.orderNumber, req.demoUser),
   message: 'Picking completed'
@@ -85,6 +120,11 @@ export const pickup = asyncHandler(async (req, res) => sendSuccess(res, {
 
 export const handover = asyncHandler(async (req, res) => sendSuccess(res, {
   data: await warehouseRepository.handover(req.validated.params.orderNumber, req.demoUser)
+}));
+
+export const verifyQr = asyncHandler(async (req, res) => sendSuccess(res, {
+  data: await warehouseRepository.verifyQr(req.validated.body.reference, req.validated.body.orderNumber, req.demoUser),
+  message: 'QR code verified for the expected order'
 }));
 
 export const inventory = asyncHandler(async (req, res) => sendSuccess(res, {
