@@ -11,6 +11,7 @@
     "dev:client": "npm --prefix client run dev",
     "build": "npm --prefix client run build",
     "test": "npm --prefix server test && npm --prefix client test",
+    "test:mongodb": "npm --prefix server run test:mongodb",
     "start": "npm --prefix server run start"
   },
   "devDependencies": {
