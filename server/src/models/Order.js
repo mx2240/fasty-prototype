@@ -102,12 +102,19 @@ const orderSchema = new mongoose.Schema(
       pickupVerifiedAt: Date,
       qrReference: { type: String, default: '' },
       qrGeneratedAt: Date,
-      qrVerifiedAt: Date,
-      qrVerifiedBy: String,
-      bags: [{
-        bagId: { type: String, required: true },
-        sequence: { type: Number, required: true },
-        status: { type: String, enum: ['open', 'packed'], default: 'open' },
+       qrVerifiedAt: Date,
+       qrVerifiedBy: String,
+       bags: [{
+         bagId: { type: String, required: true },
+         sequence: { type: Number, required: true },
+         totalBags: { type: Number, min: 1 },
+         qrReference: { type: String, default: '' },
+         qrGeneratedAt: Date,
+         warehouseQrVerifiedAt: Date,
+         warehouseQrVerifiedBy: String,
+         riderQrVerifiedAt: Date,
+         riderQrVerifiedBy: String,
+         status: { type: String, enum: ['open', 'packed'], default: 'open' },
         items: [{
           productId: String,
           quantity: { type: Number, min: 0 }
@@ -147,6 +154,14 @@ orderSchema.index(
     partialFilterExpression: { 'warehouse.pickupPin': { $gt: '' } },
     name: 'unique_active_pickup_pin'
   }
+);
+orderSchema.index(
+  { 'warehouse.bags.bagId': 1 },
+  { unique: true, partialFilterExpression: { 'warehouse.bags.bagId': { $exists: true, $ne: '' } }, name: 'unique_delivery_bag_id' }
+);
+orderSchema.index(
+  { 'warehouse.bags.qrReference': 1 },
+  { unique: true, partialFilterExpression: { 'warehouse.bags.qrReference': { $exists: true, $ne: '' } }, name: 'unique_delivery_bag_qr_reference' }
 );
 
 export const Order = mongoose.model('Order', orderSchema);

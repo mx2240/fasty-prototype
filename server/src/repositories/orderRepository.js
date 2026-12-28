@@ -9,6 +9,9 @@ const normalize = (doc, { includePickupPin = false } = {}) => {
   const order = { ...rest, id: String(_id ?? obj.id ?? obj.orderNumber) };
   if (!includePickupPin && order.warehouse && typeof order.warehouse === 'object') {
     const { pickupPin: _pickupPin, qrReference: _qrReference, ...warehouse } = order.warehouse;
+    if (Array.isArray(warehouse.bags)) {
+      warehouse.bags = warehouse.bags.map(({ qrReference: _bagQr, warehouseQrVerifiedAt: _warehouseVerified, warehouseQrVerifiedBy: _warehouseVerifier, riderQrVerifiedAt: _riderVerified, riderQrVerifiedBy: _riderVerifier, ...bag }) => bag);
+    }
     order.warehouse = warehouse;
   }
   return order;

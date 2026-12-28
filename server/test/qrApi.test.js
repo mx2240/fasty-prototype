@@ -51,6 +51,50 @@ after(() => new Promise((resolve) => server.close(resolve)));
 beforeEach(() => memoryStore.reset());
 
 describe('delivery-bag QR verification', () => {
+  it('creates distinct references for each bag and verifies them independently', async () => {
+    const customer = await login('customer.demo@fasty.example');
+    const warehouse = await login('warehouse.demo@fasty.example');
+    const created = await request('/orders', {
+      method: 'POST', token: customer,
+      body: {
+        customerName: 'Multi Bag Customer', customerPhone: '000-000-0000',
+        fulfilmentMethod: 'delivery', deliveryArea: 'Adum, Kumasi',
+        deliveryAddress: 'Multi Bag Street', paymentMethod: 'momo_mtn_simulated',
+        items: [{ productId: 'prd-plantain', quantity: 2 }]
+      }
+    });
+    const orderNumber = created.payload.data.orderNumber;
+    const post = (path, body) => request(path, { method: 'POST', token: warehouse, body });
+    await post(`/warehouse/orders/${orderNumber}/claim`);
+    await post(`/warehouse/orders/${orderNumber}/pick/prd-plantain`, { quantity: 2 });
+    await post(`/warehouse/orders/${orderNumber}/finish-picking`);
+    await post(`/warehouse/orders/${orderNumber}/start-packing`);
+    const first = (await post(`/warehouse/orders/${orderNumber}/bags`)).payload.data.warehouse.bags[0];
+    const second = (await post(`/warehouse/orders/${orderNumber}/bags`)).payload.data.warehouse.bags[1];
+    await post(`/warehouse/orders/${orderNumber}/bags/${first.bagId}/items`, { productId: 'prd-plantain', quantity: 1 });
+    await post(`/warehouse/orders/${orderNumber}/bags/${second.bagId}/items`, { productId: 'prd-plantain', quantity: 1 });
+    await post(`/warehouse/orders/${orderNumber}/bags/${first.bagId}/pack`);
+    await post(`/warehouse/orders/${orderNumber}/bags/${second.bagId}/pack`);
+    const ready = await post(`/warehouse/orders/${orderNumber}/ready`);
+    const bags = ready.payload.data.warehouse.bags;
+    assert.equal(bags[0].totalBags, 2);
+    assert.equal(bags[1].totalBags, 2);
+    assert.notEqual(bags[0].qrReference, bags[1].qrReference);
+    assert.match(bags[0].qrReference, /^[A-Za-z0-9_-]{43}$/);
+    assert.equal((await request('/warehouse/qr/verify', {
+      method: 'POST', token: warehouse,
+      body: { reference: bags[0].qrReference, orderNumber }
+    })).status, 200);
+    assert.equal((await request('/warehouse/qr/verify', {
+      method: 'POST', token: warehouse,
+      body: { reference: bags[0].qrReference, orderNumber }
+    })).status, 409);
+    assert.equal((await request('/warehouse/qr/verify', {
+      method: 'POST', token: warehouse,
+      body: { reference: bags[1].qrReference, orderNumber }
+    })).status, 200);
+  });
+
   it('generates unique secure references and verifies only the expected order once', async () => {
     const customer = await login('customer.demo@fasty.example');
     const warehouse = await login('warehouse.demo@fasty.example');

@@ -17,8 +17,8 @@ export function deliveryBagLabelData(order, bag) {
     orderNumber: order?.orderNumber || 'Not recorded',
     bagId: bag?.bagId || 'Not recorded',
     sequence: bag?.sequence || 1,
-    totalBags: bags.length || 1,
-    qrReference: order?.warehouse?.qrReference || '',
+    totalBags: bag?.totalBags || bags.length || 1,
+    qrReference: bag?.qrReference || order?.warehouse?.qrReference || '',
     status: order?.warehouse?.stage || order?.status || 'Not recorded'
   };
 }

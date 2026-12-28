@@ -51,6 +51,17 @@ async function generateUniquePickupPin() {
   throw conflict('Could not generate a unique pickup PIN. Please try again.');
 }
 
+async function generateUniqueBagQr() {
+  for (let attempt = 0; attempt < 25; attempt += 1) {
+    const candidate = generateQrReference();
+    const exists = env.dbMode === 'mongodb'
+      ? await Order.exists({ 'warehouse.bags.qrReference': candidate })
+      : memoryStore.orders.some((order) => (order.warehouse?.bags || []).some((bag) => bag.qrReference === candidate));
+    if (!exists) return candidate;
+  }
+  throw conflict('Could not generate a unique delivery-bag QR reference. Please try again.');
+}
+
 const stageLabel = (stage) => ({
   new: 'Incoming',
   picking: 'Picking',
@@ -247,8 +258,20 @@ export const warehouseRepository = {
     }
     const bags = order.warehouse.bags || [];
     const sequence = bags.length + 1;
-    const bag = { bagId: `BAG-${orderNumber}-${String(sequence).padStart(2, '0')}`, sequence, status: 'open', items: [] };
-    const updated = await this.save(orderNumber, { 'warehouse.stage': 'packing', 'warehouse.bags': [...bags, bag] });
+    const totalBags = sequence;
+    const bag = {
+      bagId: `BAG-${orderNumber}-${String(sequence).padStart(2, '0')}`,
+      sequence,
+      totalBags,
+      qrReference: await generateUniqueBagQr(),
+      qrGeneratedAt: new Date(),
+      status: 'open',
+      items: []
+    };
+    const updated = await this.save(orderNumber, {
+      'warehouse.stage': 'packing',
+      'warehouse.bags': [...bags.map((item) => ({ ...item, totalBags })), bag]
+    });
     await this.activity({ orderNumber, type: 'bag_created', message: `${user.name} created bag ${bag.bagId}`, user });
     return updated;
   },
@@ -317,9 +340,20 @@ export const warehouseRepository = {
       patch['warehouse.pickupPinGeneratedAt'] = readyAt;
       patch['warehouse.pickupPinUsedAt'] = null;
     }
-    // The QR payload contains only this random reference. It is never derived
-    // from the order number or customer data.
-    patch['warehouse.qrReference'] = generateQrReference();
+    // Keep the old order-level reference as a compatibility alias only. New
+    // labels and verification always use the distinct per-bag references.
+    const bags = await Promise.all((order.warehouse.bags || []).map(async (bag) => ({
+      ...bag,
+      totalBags: order.warehouse.bags.length,
+      qrReference: bag.qrReference || await generateUniqueBagQr(),
+      qrGeneratedAt: bag.qrGeneratedAt || readyAt,
+      warehouseQrVerifiedAt: bag.warehouseQrVerifiedAt || null,
+      warehouseQrVerifiedBy: bag.warehouseQrVerifiedBy || '',
+      riderQrVerifiedAt: bag.riderQrVerifiedAt || null,
+      riderQrVerifiedBy: bag.riderQrVerifiedBy || ''
+    })));
+    patch['warehouse.bags'] = bags;
+    patch['warehouse.qrReference'] = bags[0]?.qrReference || generateQrReference();
     patch['warehouse.qrGeneratedAt'] = readyAt;
     patch['warehouse.qrVerifiedAt'] = null;
     patch['warehouse.qrVerifiedBy'] = '';
@@ -471,34 +505,54 @@ export const warehouseRepository = {
 
   async verifyQr(reference, expectedOrderNumber, user) {
     const records = env.dbMode === 'mongodb'
-      ? await Order.find({ 'warehouse.qrReference': { $exists: true, $ne: '' } }).lean()
+      ? await Order.find({ $or: [{ 'warehouse.bags.qrReference': { $exists: true, $ne: '' } }, { 'warehouse.qrReference': { $exists: true, $ne: '' } }] }).lean()
       : memoryStore.orders;
-    const orderRecord = records.find((item) => qrReferencesMatch(item.warehouse?.qrReference, reference));
+    const orderRecord = records.find((item) =>
+      (item.warehouse?.bags || []).some((bag) => qrReferencesMatch(bag.qrReference, reference))
+      || (!(item.warehouse?.bags || []).some((bag) => bag.qrReference) && qrReferencesMatch(item.warehouse?.qrReference, reference))
+    );
     if (!orderRecord) throw notFound('Unknown QR reference');
-    if (expectedOrderNumber && orderRecord.orderNumber !== expectedOrderNumber) {
-      throw badRequest('This QR code belongs to a different order');
-    }
+    if (expectedOrderNumber && orderRecord.orderNumber !== expectedOrderNumber) throw badRequest('This QR code belongs to a different order');
     const order = normalize(orderRecord);
     if (!['ready_dispatch', 'ready_pickup'].includes(order.warehouse.stage)) {
       throw badRequest('This order is not ready for QR verification');
     }
-    if (order.warehouse.qrVerifiedAt) {
-      throw conflict('This QR code has already been verified by the warehouse');
+    const bag = (order.warehouse.bags || []).find((item) => qrReferencesMatch(item.qrReference, reference));
+    if (!bag) {
+      if (order.warehouse.qrVerifiedAt) throw conflict('This QR code has already been verified by the warehouse');
+      const updated = await this.save(order.orderNumber, { 'warehouse.qrVerifiedAt': new Date(), 'warehouse.qrVerifiedBy': user.id });
+      return { orderNumber: updated.orderNumber, qrVerifiedAt: updated.warehouse.qrVerifiedAt, qrVerifiedBy: updated.warehouse.qrVerifiedBy };
     }
-    const updated = await this.save(order.orderNumber, {
-      'warehouse.qrVerifiedAt': new Date(),
-      'warehouse.qrVerifiedBy': user.id
-    });
+    if (bag.warehouseQrVerifiedAt) throw conflict('This delivery bag QR code has already been verified by the warehouse');
+    const verifiedAt = new Date();
+    let updated;
+    if (env.dbMode === 'mongodb') {
+      const updatedDoc = await Order.findOneAndUpdate(
+        { orderNumber: order.orderNumber, 'warehouse.bags': { $elemMatch: { qrReference: bag.qrReference, warehouseQrVerifiedAt: null } } },
+        { $set: { 'warehouse.bags.$.warehouseQrVerifiedAt': verifiedAt, 'warehouse.bags.$.warehouseQrVerifiedBy': user.id } },
+        { new: true, runValidators: true }
+      ).lean();
+      if (!updatedDoc) throw conflict('This delivery bag QR code has already been verified by the warehouse');
+      updated = normalize(updatedDoc);
+    } else {
+      const record = memoryStore.orders.find((item) => item.orderNumber === order.orderNumber);
+      const index = record.warehouse.bags.findIndex((item) => item.qrReference === bag.qrReference);
+      if (record.warehouse.bags[index].warehouseQrVerifiedAt) throw conflict('This delivery bag QR code has already been verified by the warehouse');
+      record.warehouse.bags[index] = { ...record.warehouse.bags[index], warehouseQrVerifiedAt: verifiedAt.toISOString(), warehouseQrVerifiedBy: user.id };
+      updated = normalize(record);
+    }
     await this.activity({
       orderNumber: order.orderNumber,
       type: 'qr_verified_warehouse',
-      message: `${user.name} verified the delivery bag QR code`,
+      bagId: bag.bagId,
+      message: `${user.name} verified delivery bag ${bag.bagId}`,
       user
     });
     return {
       orderNumber: updated.orderNumber,
-      qrVerifiedAt: updated.warehouse.qrVerifiedAt,
-      qrVerifiedBy: updated.warehouse.qrVerifiedBy
+      bagId: bag.bagId,
+      qrVerifiedAt: updated.warehouse.bags.find((item) => item.bagId === bag.bagId).warehouseQrVerifiedAt,
+      qrVerifiedBy: updated.warehouse.bags.find((item) => item.bagId === bag.bagId).warehouseQrVerifiedBy
     };
   }
 };
