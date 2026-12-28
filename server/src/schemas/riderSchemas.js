@@ -6,6 +6,7 @@ export const assignedQuery = z.object({
   })
 });
 export const orderParam = z.object({ params: z.object({ orderNumber: z.string().trim().min(1).max(80) }) });
+export const claim = z.object({ params: orderParam.shape.params });
 export const collect = z.object({
   params: orderParam.shape.params,
   body: z.object({ bagIds: z.array(z.string().trim().min(1)).min(1) })

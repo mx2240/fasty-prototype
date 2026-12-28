@@ -27,8 +27,39 @@ const riderView = (order) => {
   delete view.rider.deliveryPin;
   return view;
 };
+const availableView = (order) => ({
+  id: order.id,
+  orderNumber: order.orderNumber,
+  deliveryArea: order.deliveryArea || '',
+  fulfilmentMethod: order.fulfilmentMethod,
+  itemCount: (order.items || []).reduce((sum, item) => sum + Number(item.quantity || 0), 0),
+  bagCount: order.warehouse?.bags?.length || 0,
+  deliveryFeeGhs: order.deliveryFeeGhs,
+  totalGhs: order.totalGhs,
+  warehouse: {
+    stage: order.warehouse?.stage || '',
+    readyAt: order.warehouse?.readyAt || null,
+    handedOverAt: order.warehouse?.handedOverAt || null
+  }
+});
 
 export const riderRepository = {
+  async listAvailable() {
+    const records = env.dbMode === 'mongodb'
+      ? await Order.find({
+        fulfilmentMethod: 'delivery',
+        'warehouse.stage': 'ready_dispatch',
+        'warehouse.handedOverAt': { $exists: true, $ne: null },
+        $or: [{ 'rider.riderId': '' }, { 'rider.riderId': null }, { rider: { $exists: false } }]
+      }).sort({ 'warehouse.readyAt': 1, createdAt: 1 }).lean()
+      : memoryStore.orders.filter((item) =>
+        item.fulfilmentMethod === 'delivery' &&
+        item.warehouse?.stage === 'ready_dispatch' &&
+        item.warehouse?.handedOverAt &&
+        !item.rider?.riderId
+      );
+    return records.map(normalize).map(availableView);
+  },
   async listAssigned(riderId, { status = 'all' } = {}) {
     const records = env.dbMode === 'mongodb'
       ? await Order.find({ 'rider.riderId': riderId, fulfilmentMethod: 'delivery' }).sort({ createdAt: -1 }).lean()
@@ -91,6 +122,74 @@ export const riderRepository = {
       type: 'rider_assigned',
       message: `${actor.name} assigned ${rider.name} to the delivery`,
       user: actor
+    });
+    return updated;
+  },
+  /**
+   * Self-claim is deliberately separate from admin assignment. The availability
+   * predicate is part of the write in MongoDB and the memory mutation has no
+   * await between its check and update, so only one concurrent claimant wins.
+   */
+  async claim(orderNumber, rider) {
+    if (!rider || rider.role !== 'rider' || rider.isActive === false) {
+      throw forbidden('Only an active rider can claim an order');
+    }
+    const assignment = {
+      riderId: rider.id,
+      riderName: rider.name,
+      assignedAt: new Date(),
+      status: 'assigned',
+      deliveryPin: pin(),
+      issueType: '',
+      issueNote: ''
+    };
+    let updated;
+    if (env.dbMode === 'mongodb') {
+      updated = await Order.findOneAndUpdate(
+        {
+          orderNumber,
+          fulfilmentMethod: 'delivery',
+          'warehouse.stage': 'ready_dispatch',
+          'warehouse.handedOverAt': { $exists: true, $ne: null },
+          $or: [{ 'rider.riderId': '' }, { 'rider.riderId': null }, { rider: { $exists: false } }]
+        },
+        { $set: { rider: assignment } },
+        { new: true, runValidators: true }
+      ).lean();
+      if (!updated) {
+        const existing = await Order.findOne({ orderNumber }).lean();
+        if (!existing) throw notFound('Order not found');
+        if (existing.rider?.riderId) throw conflict('Order has already been claimed by another rider');
+        throw badRequest('Order is not ready and handed over for dispatch');
+      }
+      updated = normalize(updated);
+    } else {
+      const index = memoryStore.orders.findIndex((item) =>
+        item.orderNumber === orderNumber &&
+        item.fulfilmentMethod === 'delivery' &&
+        item.warehouse?.stage === 'ready_dispatch' &&
+        item.warehouse?.handedOverAt &&
+        !item.rider?.riderId
+      );
+      if (index < 0) {
+        const existing = memoryStore.orders.find((item) => item.orderNumber === orderNumber);
+        if (!existing) throw notFound('Order not found');
+        if (existing.rider?.riderId) throw conflict('Order has already been claimed by another rider');
+        throw badRequest('Order is not ready and handed over for dispatch');
+      }
+      const current = memoryStore.orders[index];
+      memoryStore.orders[index] = {
+        ...current,
+        rider: assignment,
+        updatedAt: new Date().toISOString()
+      };
+      updated = normalize(memoryStore.orders[index]);
+    }
+    await warehouseRepository.activity({
+      orderNumber,
+      type: 'rider_claimed',
+      message: `${rider.name} claimed the delivery`,
+      user: rider
     });
     return updated;
   },

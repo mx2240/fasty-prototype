@@ -90,6 +90,67 @@ describe('rider operations API', () => {
     assert.equal((await request(`/rider/deliveries/${orderNumber}/deliver`, { method: 'POST', token: rider, body: { pin } })).status, 400);
   });
 
+  it('lists privacy-safe available orders and atomically lets only one rider claim', async () => {
+    memoryStore.users.push({
+      id: 'usr-rider-b',
+      name: 'Kofi Rider B',
+      email: 'rider-b.demo@fasty.example',
+      role: 'rider',
+      isActive: true
+    });
+    const customer = await login('customer.demo@fasty.example');
+    const riderA = await login('rider.demo@fasty.example');
+    const riderB = await login('rider-b.demo@fasty.example');
+    const orderNumber = await createDelivery(customer);
+
+    const available = await request('/rider/available-orders', { token: riderA });
+    assert.equal(available.status, 200);
+    assert.equal(available.payload.data[0].orderNumber, orderNumber);
+    assert.equal(available.payload.data[0].customerName, undefined);
+    assert.equal(available.payload.data[0].customerPhone, undefined);
+    assert.equal(available.payload.data[0].deliveryAddress, undefined);
+
+    const [first, second] = await Promise.all([
+      request(`/rider/available-orders/${orderNumber}/claim`, { method: 'POST', token: riderA }),
+      request(`/rider/available-orders/${orderNumber}/claim`, { method: 'POST', token: riderB })
+    ]);
+    assert.deepEqual([first.status, second.status].sort(), [200, 409]);
+    const winner = first.status === 200 ? riderA : riderB;
+    const loser = first.status === 200 ? riderB : riderA;
+    const persisted = memoryStore.orders.find((order) => order.orderNumber === orderNumber);
+    assert.equal(persisted.status, 'packing');
+    assert.equal(persisted.rider.status, 'assigned');
+    assert.equal(persisted.rider.riderId, winner === riderA ? 'usr-rider' : 'usr-rider-b');
+    assert.equal((await request('/rider/deliveries', { token: winner })).payload.data[0].orderNumber, orderNumber);
+    assert.equal((await request('/rider/deliveries', { token: loser })).payload.data.length, 0);
+    assert.equal((await request('/rider/available-orders', { token: riderA })).payload.data.length, 0);
+    assert.match((first.status === 409 ? first : second).payload.error.message, /already been claimed/i);
+
+    const secondOrder = await createDelivery(customer);
+    assert.equal((await request(`/rider/available-orders/${secondOrder}/claim`, {
+      method: 'POST',
+      token: customer
+    })).status, 403);
+  });
+
+  it('rejects self-claim of an order already assigned through the admin workflow', async () => {
+    const customer = await login('customer.demo@fasty.example');
+    const admin = await login('admin.demo@fasty.example');
+    const rider = await login('rider.demo@fasty.example');
+    const orderNumber = await createDelivery(customer);
+    assert.equal((await request(`/admin/deliveries/${orderNumber}/assign`, {
+      method: 'POST',
+      token: admin,
+      body: { riderId: 'usr-rider' }
+    })).status, 200);
+    const claim = await request(`/rider/available-orders/${orderNumber}/claim`, {
+      method: 'POST',
+      token: rider
+    });
+    assert.equal(claim.status, 409);
+    assert.equal((await request(`/rider/deliveries/${orderNumber}`, { token: rider })).status, 200);
+  });
+
   it('records delivery issues for admin review', async () => {
     const customer = await login('customer.demo@fasty.example');
     const admin = await login('admin.demo@fasty.example');

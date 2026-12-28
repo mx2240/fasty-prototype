@@ -6,11 +6,13 @@ import { notFound } from '../utils/ApiError.js';
 
 export const overview = asyncHandler(async (req, res) => {
   const orders = await riderRepository.listAssigned(req.demoUser.id);
+  const available = await riderRepository.listAvailable();
   const count = (status) => orders.filter((order) => order.rider.status === status).length;
   const allowedOrders = new Set(orders.map((order) => order.orderNumber));
   sendSuccess(res, {
     data: {
       assigned: orders,
+      available,
       counts: {
         assigned: count('assigned'),
         awaitingCollection: count('assigned'),
@@ -25,6 +27,16 @@ export const overview = asyncHandler(async (req, res) => {
     meta: { prototype: true, note: 'Rider data is simulated; no GPS tracking is active.' }
   });
 });
+
+export const listAvailableOrders = asyncHandler(async (_req, res) => {
+  const orders = await riderRepository.listAvailable();
+  sendSuccess(res, { data: orders, meta: { count: orders.length } });
+});
+
+export const claimOrder = asyncHandler(async (req, res) => sendSuccess(res, {
+  data: await riderRepository.claim(req.validated.params.orderNumber, req.demoUser),
+  message: 'Order claimed successfully'
+}));
 
 export const listDeliveries = asyncHandler(async (req, res) => {
   const deliveries = await riderRepository.listAssigned(req.demoUser.id, req.validated.query);

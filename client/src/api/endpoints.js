@@ -225,6 +225,9 @@ export const listWarehouseActivity = (params = {}, token) =>
 const rider = (path, options = {}, token) =>
   apiRequest(`/rider${path}`, { ...options, demoToken: token });
 export const getRiderOverview = (token) => rider('/overview', {}, token);
+export const listRiderAvailableOrders = (token) => rider('/available-orders', {}, token);
+export const claimRiderOrder = (orderNumber, token) =>
+  rider(`/available-orders/${encodeURIComponent(orderNumber)}/claim`, { method: 'POST' }, token);
 export const listRiderDeliveries = (params = {}, token) =>
   rider(`/deliveries?${new URLSearchParams(params)}`, {}, token);
 export const getRiderDelivery = (orderNumber, token) =>

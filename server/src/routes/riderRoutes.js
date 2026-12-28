@@ -7,6 +7,8 @@ import * as s from '../schemas/riderSchemas.js';
 const router = Router();
 router.use(requireRole('rider'));
 router.get('/overview', c.overview);
+router.get('/available-orders', c.listAvailableOrders);
+router.post('/available-orders/:orderNumber/claim', validate(s.claim), c.claimOrder);
 router.get('/deliveries', validate(s.assignedQuery), c.listDeliveries);
 router.get('/deliveries/:orderNumber', validate(s.orderParam), c.getDelivery);
 router.post('/deliveries/:orderNumber/collect', validate(s.collect), c.collect);
