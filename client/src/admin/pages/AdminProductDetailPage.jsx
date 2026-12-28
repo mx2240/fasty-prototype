@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
-import { ArrowLeft, Pencil, Power } from 'lucide-react';
+import { ArrowLeft, Pencil, Power, Printer } from 'lucide-react';
 import { getAdminProduct, toggleAdminProduct } from '../../api/endpoints.js';
 import { useApi } from '../../hooks/useApi.js';
 import { useTheme } from '../../theme/ThemeProvider.jsx';
@@ -10,6 +10,7 @@ import { Button } from '../../components/ui/Button.jsx';
 import { Card } from '../../components/ui/Card.jsx';
 import { formatGhs } from '../../utils/cartMath.js';
 import { productAvailability } from '../../admin/adminUtils.js';
+import { ProductLabelPreview } from '../../components/labels/LabelPreview.jsx';
 
 export function AdminProductDetailPage() {
   const { id } = useParams();
@@ -76,6 +77,10 @@ export function AdminProductDetailPage() {
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
+          <Button variant="outline" onClick={() => window.print()}>
+            <Printer className="h-4 w-4" aria-hidden="true" />
+            Print label
+          </Button>
           <Link to={`/admin/products/${id}/edit`}>
             <Button variant="outline">
               <Pencil className="h-4 w-4" aria-hidden="true" />
@@ -99,6 +104,16 @@ export function AdminProductDetailPage() {
       </div>
 
       {actionError && <Alert tone="error" title="Action failed">{actionError}</Alert>}
+
+      <section className="label-preview-section">
+        <div className="mb-3 flex items-center justify-between gap-3">
+          <div>
+            <h2 className="text-lg font-extrabold text-ink">Printable product label</h2>
+            <p className="text-sm text-ink-muted">Preview uses the catalogue barcode and authoritative product price.</p>
+          </div>
+        </div>
+        <ProductLabelPreview product={product} />
+      </section>
 
       <div className="grid gap-6 lg:grid-cols-2">
         <Card className="p-6">

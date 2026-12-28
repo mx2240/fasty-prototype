@@ -90,3 +90,46 @@
     animation: none;
   }
 }
+
+.label-preview {
+  width: min(100%, 420px);
+  min-height: 260px;
+  padding: 18px;
+  color: #111827;
+  background: #fff;
+  border: 2px solid #111827;
+  border-radius: 10px;
+  font-family: Arial, sans-serif;
+}
+.label-header { display: flex; justify-content: space-between; border-bottom: 2px solid #111827; padding-bottom: 8px; font-size: 11px; letter-spacing: .12em; }
+.label-header b { color: #e11d48; font-size: 20px; letter-spacing: -.04em; }
+.label-preview h2 { margin: 12px 0 2px; font-size: 21px; line-height: 1.1; }
+.label-price { font-size: 22px; font-weight: 800; }
+.label-row { display: flex; justify-content: space-between; gap: 12px; border-bottom: 1px solid #d1d5db; padding: 5px 0; font-size: 11px; }
+.label-row strong { text-align: right; }
+.label-missing { color: #6b7280; font-style: italic; }
+.label-barcode { margin: 12px 0 8px; text-align: center; }
+.label-bars { display: flex; justify-content: center; height: 48px; gap: 1px; overflow: hidden; }
+.label-bars i { width: 2px; display: block; background: #111827; }
+.label-bars i.wide { width: 4px; }
+.label-barcode-number { font: 12px monospace; letter-spacing: .18em; }
+.label-barcode-empty { padding: 20px 0; text-align: center; border: 1px dashed #9ca3af; }
+.bag-label-order { margin-top: 14px; font-size: 26px; font-weight: 800; }
+.bag-label-sequence { font-size: 18px; font-weight: 700; }
+.bag-label-content { display: grid; grid-template-columns: 125px 1fr; align-items: center; gap: 14px; margin-top: 12px; }
+.label-qr { width: 125px; height: 125px; object-fit: contain; }
+.label-qr-empty, .label-qr-loading { display: grid; place-items: center; border: 1px dashed #9ca3af; font-size: 10px; text-align: center; }
+.label-note { margin-top: 10px; font-size: 10px; color: #4b5563; }
+
+@media print {
+  @page { size: A4; margin: 10mm; }
+  body { background: #fff !important; }
+  nav, aside, header, footer, button, a, input, select, textarea, .label-preview-section > div:first-child,
+  .warehouse-shell, .admin-shell { display: none !important; }
+  .label-preview, .label-preview-section, .label-preview-section * { display: block !important; }
+  .label-preview { break-inside: avoid; page-break-inside: avoid; margin: 0 0 8mm; box-shadow: none; }
+  .bag-label-content { display: grid !important; }
+  .label-row { display: flex !important; }
+  .label-bars { display: flex !important; }
+  .label-preview-section { margin: 0 !important; }
+}
