@@ -13,6 +13,12 @@ export const sessionRepository = {
     return token;
   },
 
+  createCustomerSession(userId) {
+    const token = randomUUID();
+    memoryStore.demoSessions.set(token, { userId, type: 'customer', createdAt: new Date() });
+    return token;
+  },
+
   getUserId(token) {
     const session = memoryStore.demoSessions.get(token);
     if (!session) return null;

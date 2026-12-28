@@ -2,10 +2,12 @@ import { env } from '../config/env.js';
 import { User } from '../models/User.js';
 import { memoryStore } from './memoryStore.js';
 import { notFound } from '../utils/ApiError.js';
+import crypto from 'node:crypto';
 
 const normalize = (doc) => {
   const obj = typeof doc.toObject === 'function' ? doc.toObject() : { ...doc };
-  return { ...obj, id: String(obj._id ?? obj.id) };
+  const { passwordHash: _passwordHash, ...safe } = obj;
+  return { ...safe, id: String(obj._id ?? obj.id) };
 };
 
 export const userRepository = {
@@ -36,6 +38,35 @@ export const userRepository = {
       (u) => u.email.toLowerCase() === normalized && u.isActive !== false
     );
     return user ? normalize(user) : null;
+  },
+
+  async findByEmailWithPassword(email) {
+    const normalized = email.trim().toLowerCase();
+    if (env.dbMode === 'mongodb') {
+      const doc = await User.findOne({ email: normalized, isActive: true }).select('+passwordHash').lean();
+      return doc ? { ...doc, id: String(doc._id ?? doc.id) } : null;
+    }
+    return memoryStore.users.find(
+      (u) => u.email.toLowerCase() === normalized && u.isActive !== false
+    ) || null;
+  },
+
+  async createCustomer({ name, email, phone = '', area = 'Kumasi', passwordHash }) {
+    const normalized = email.trim().toLowerCase();
+    if (await this.findByEmail(normalized)) throw new Error('EMAIL_EXISTS');
+    if (env.dbMode === 'mongodb') {
+      const doc = await User.create({
+        name: name.trim(), email: normalized, phone, area, passwordHash,
+        role: 'customer', isSample: false, isActive: true
+      });
+      return normalize(doc);
+    }
+    const record = {
+      id: `usr-${crypto.randomUUID()}`, name: name.trim(), email: normalized, phone, area,
+      passwordHash, role: 'customer', isSample: false, isActive: true
+    };
+    memoryStore.users.push(record);
+    return normalize(record);
   },
 
   async findById(id) {

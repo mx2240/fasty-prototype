@@ -7,25 +7,29 @@ import { timingSafeEqual } from 'node:crypto';
 
 /** Resolves a simulated demo session from the x-demo-token header. */
 export const requireAuth = asyncHandler(async (req, _res, next) => {
-  const token = req.header('x-demo-token');
+  const token = req.header('x-auth-token') || req.header('x-demo-token');
   const userId = token ? sessionRepository.getUserId(token) : null;
   const user = userId ? await userRepository.findById(userId) : null;
 
-  if (!user) return next(unauthorized('Please select a demo profile to continue'));
+  if (!user) return next(unauthorized('Authentication is required'));
 
   req.demoUser = user;
+  req.user = user;
   req.demoToken = token;
+  req.authToken = token;
   return next();
 });
 
 export const optionalAuth = asyncHandler(async (req, _res, next) => {
-  const token = req.header('x-demo-token');
+  const token = req.header('x-auth-token') || req.header('x-demo-token');
   if (!token) return next();
   const userId = sessionRepository.getUserId(token);
   const user = userId ? await userRepository.findById(userId) : null;
   if (!user) return next(unauthorized('Your demo session is invalid or expired'));
   req.demoUser = user;
+  req.user = user;
   req.demoToken = token;
+  req.authToken = token;
   return next();
 });
 

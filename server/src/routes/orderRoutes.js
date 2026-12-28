@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import { validate } from '../middleware/validate.js';
-import { requireRole, optionalAuth } from '../middleware/auth.js';
+import { requireRole, optionalAuth, requireAuth } from '../middleware/auth.js';
 import {
   createOrder,
   createOrderSchema,
@@ -11,14 +11,18 @@ import {
   cancelOrderSchema,
   validatePromo,
   validatePromoSchema
+  , listMyOrders, attemptPayment, paymentAttemptSchema, getPaymentStatus
 } from '../controllers/orderController.js';
 
 const router = Router();
 
 router.get('/config', getCheckoutConfig);
 router.post('/promo/validate', validate(validatePromoSchema), validatePromo);
-router.post('/', validate(createOrderSchema), createOrder);
+router.post('/', optionalAuth, validate(createOrderSchema), createOrder);
+router.get('/me', requireRole('customer'), listMyOrders);
 router.get('/:orderNumber', optionalAuth, validate(orderParamsSchema), getOrder);
 router.post('/:orderNumber/cancel', requireRole('customer'), validate(cancelOrderSchema), requestCancellation);
+router.get('/:orderNumber/payment', requireAuth, validate(orderParamsSchema), getPaymentStatus);
+router.post('/:orderNumber/payment', requireRole('customer'), validate(paymentAttemptSchema), attemptPayment);
 
 export default router;

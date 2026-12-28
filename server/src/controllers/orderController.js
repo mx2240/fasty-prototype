@@ -285,7 +285,7 @@ export const createOrder = asyncHandler(async (req, res) => {
   const totalGhs = roundMoney(Math.max(0, subtotalGhs - discountGhs) + deliveryFeeGhs);
 
   const demoUserId = input.demoToken ? sessionRepository.getUserId(input.demoToken) : null;
-  const demoUser = demoUserId ? await userRepository.findById(demoUserId) : null;
+  const demoUser = req.user || (demoUserId ? await userRepository.findById(demoUserId) : null);
   const isCashOnDelivery = input.paymentMethod === 'cash_on_delivery_simulated';
 
   let orderNumber = generateOrderNumber();
@@ -300,8 +300,8 @@ export const createOrder = asyncHandler(async (req, res) => {
     order = await orderRepository.create({
     orderNumber,
     customerId: demoUser?.id || 'guest-prototype',
-    customerName: input.customerName,
-    customerPhone: input.customerPhone,
+     customerName: demoUser?.role === 'customer' && !demoUser.isSample ? demoUser.name : input.customerName,
+     customerPhone: demoUser?.role === 'customer' && !demoUser.isSample && demoUser.phone ? demoUser.phone : input.customerPhone,
     fulfilmentMethod: input.fulfilmentMethod,
     deliveryArea: input.fulfilmentMethod === 'delivery' ? input.deliveryArea : '',
     deliveryAddress: input.fulfilmentMethod === 'delivery' ? input.deliveryAddress : '',
@@ -334,6 +334,62 @@ export const createOrder = asyncHandler(async (req, res) => {
     meta: { simulated: true, prototype: true },
     statusCode: 201
   });
+});
+
+export const listMyOrders = asyncHandler(async (req, res) => {
+  const orders = (await orderRepository.list()).filter((order) => order.customerId === req.user.id);
+  sendSuccess(res, { data: orders, meta: { simulated: true, prototype: true } });
+});
+
+export const paymentAttemptSchema = z.object({
+  params: orderParamsSchema.shape.params,
+  body: z.object({
+    outcome: z.enum(['pending', 'success', 'failure']).default('success'),
+    idempotencyKey: z.string().trim().min(8).max(120).optional()
+  })
+});
+
+export const getPaymentStatus = asyncHandler(async (req, res) => {
+  const order = await orderRepository.findByOrderNumber(req.validated.params.orderNumber);
+  if (!order) throw notFound('Order reference not found');
+  if (order.customerId !== req.user?.id && !['admin', 'warehouse'].includes(req.user?.role)) {
+    throw forbidden('You can only view your own payment');
+  }
+  sendSuccess(res, { data: order.payment, meta: { simulated: true, prototype: true } });
+});
+
+export const attemptPayment = asyncHandler(async (req, res) => {
+  const { outcome, idempotencyKey } = req.validated.body;
+  const order = await orderRepository.findByOrderNumber(req.validated.params.orderNumber);
+  if (!order) throw notFound('Order reference not found');
+  if (order.customerId !== req.user?.id) throw forbidden('You can only pay for your own order');
+  const key = idempotencyKey || req.header('idempotency-key');
+  if (!key) throw badRequest('An idempotency key is required');
+  const { memoryStore } = await import('../repositories/memoryStore.js');
+  const scopedKey = `${req.user.id}:${order.orderNumber}:${key}`;
+  const previous = memoryStore.paymentIdempotency.get(scopedKey);
+  if (previous) return sendSuccess(res, { data: previous, message: 'The payment request was already processed.' });
+  if (order.payment.status === 'simulated_paid') {
+    const result = { ...order.payment };
+    memoryStore.paymentIdempotency.set(scopedKey, result);
+    return sendSuccess(res, { data: result, message: 'Payment was already successful.' });
+  }
+  if (['simulated_failed'].includes(order.payment.status) || order.status === 'cancelled') {
+    throw badRequest('This payment can no longer transition from its current state');
+  }
+  const nextStatus = outcome === 'success' ? 'simulated_paid' : outcome === 'failure' ? 'simulated_failed' : 'simulated_pending';
+  const payment = { ...order.payment, status: nextStatus, attemptedAt: new Date(), lastOutcome: outcome };
+  const patch = { payment };
+  if (outcome === 'failure') {
+    if (!order.inventoryReleasedAt && order.inventoryReservedAt) {
+      await inventoryRepository.release(order.items);
+      patch.inventoryReleasedAt = new Date();
+    }
+    patch.status = 'cancelled';
+  }
+  const updated = await orderRepository.update(order.orderNumber, patch);
+  memoryStore.paymentIdempotency.set(scopedKey, updated.payment);
+  sendSuccess(res, { data: updated.payment, message: `Simulated payment ${outcome}.`, meta: { simulated: true, prototype: true } });
 });
 
 export const getOrder = asyncHandler(async (req, res) => {

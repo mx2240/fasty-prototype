@@ -53,6 +53,8 @@ const orderSchema = new mongoose.Schema(
       status: { type: String, required: true, default: 'simulated_paid' },
       reference: { type: String, default: '' },
       simulated: { type: Boolean, default: true }
+      , attemptedAt: Date
+      , lastOutcome: { type: String, enum: ['', 'pending', 'success', 'failure'], default: '' }
     },
     promotion: {
       promotionId: { type: String, default: '' },
