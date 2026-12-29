@@ -4,6 +4,7 @@ import { Order } from '../models/Order.js';
 import { WarehouseActivity } from '../models/WarehouseActivity.js';
 import { memoryStore } from './memoryStore.js';
 import { inventoryRepository } from './inventoryRepository.js';
+import { assertFulfilmentEligible, isTerminalFulfilmentOrder } from '../utils/fulfilmentEligibility.js';
 import { badRequest, conflict, notFound } from '../utils/ApiError.js';
 import { generateQrReference, qrReferencesMatch } from '../utils/qr.js';
 import { runInTransaction } from './transaction.js';
@@ -86,6 +87,8 @@ const rejectCancelled = (order) => {
   if (order.cancellation?.status === 'pending' || order.status === 'cancellation_requested') {
     throw conflict('Order operations are paused while cancellation is pending review');
   }
+  if (isTerminalFulfilmentOrder(order)) throw badRequest('This order is already fulfilled');
+  assertFulfilmentEligible(order, 'Unpaid or payment-failed orders cannot enter fulfilment');
 };
 const applyPatch = (record, patch) => {
   const next = { ...record };
@@ -112,6 +115,14 @@ export const warehouseRepository = {
       : memoryStore.orders;
     const term = search.trim().toLowerCase();
     return records.map(normalize).filter((order) => {
+      if (order.status === 'payment_pending'
+        || order.status === 'payment_failed'
+        || order.status === 'cancellation_requested'
+        || order.status === 'cancelled'
+        || order.status === 'delivered'
+        || order.status === 'collected'
+        || ['simulated_pending', 'simulated_failed', 'verified_failure'].includes(order.payment?.status)
+        || ['pending', 'approved'].includes(order.cancellation?.status)) return false;
       const stage = order.warehouse.stage;
       const matchesQueue = queue === 'all'
         || (queue === 'incoming' && stage === 'new' && ['placed', 'confirmed'].includes(order.status))

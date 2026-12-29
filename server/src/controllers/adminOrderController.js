@@ -3,6 +3,7 @@ import { sendSuccess } from '../utils/ApiResponse.js';
 import { asyncHandler } from '../utils/asyncHandler.js';
 import { badRequest, notFound } from '../utils/ApiError.js';
 import { isValidOrderStatusTransition } from '../config/admin.js';
+import { assertFulfilmentEligible, isTerminalFulfilmentOrder } from '../utils/fulfilmentEligibility.js';
 
 const recencyTime = (order) => {
   const value = order?.createdAt ? new Date(order.createdAt).getTime() : 0;
@@ -47,10 +48,15 @@ export const updateAdminOrderStatus = asyncHandler(async (req, res) => {
   if (status === 'cancelled') {
     throw badRequest('Use the cancellation request workflow to cancel an order');
   }
-  if (status === 'confirmed') {
-    const unpaid = ['payment_pending', 'payment_failed'].includes(order.status)
-      || ['simulated_pending', 'simulated_failed'].includes(order.payment?.status);
-    if (unpaid) throw badRequest('Unpaid or payment-failed orders cannot be manually confirmed');
+  if (status === 'confirmed' || status === 'packing'
+    || status === 'out_for_delivery' || status === 'delivered') {
+    assertFulfilmentEligible(order, 'Unpaid, cancelled or ineligible orders cannot be moved through fulfilment');
+  }
+  if (isTerminalFulfilmentOrder(order) && status !== order.status) {
+    throw badRequest('Terminal fulfilment orders cannot be moved back into active fulfilment');
+  }
+  if (status === 'delivered' || status === 'out_for_delivery') {
+    throw badRequest('Use the existing warehouse and rider fulfilment workflows to commit or progress delivery');
   }
   if (!isValidOrderStatusTransition(order.status, status)) {
     throw badRequest(`Invalid status transition from '${order.status}' to '${status}'`);

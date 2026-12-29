@@ -9,6 +9,7 @@ import { badRequest, conflict, forbidden, notFound } from '../utils/ApiError.js'
 import { qrReferencesMatch } from '../utils/qr.js';
 import { runInTransaction } from './transaction.js';
 import { getActiveMongoSession, sessionOptions } from './transactionSession.js';
+import { assertFulfilmentEligible, isTerminalFulfilmentOrder } from '../utils/fulfilmentEligibility.js';
 
 const normalize = (doc) => {
   if (!doc) return null;
@@ -28,6 +29,9 @@ const rejectCancellationPending = (order) => {
   if (order.cancellation?.status === 'pending' || order.status === 'cancellation_requested') {
     throw conflict('Delivery operations are paused while cancellation is pending review');
   }
+  if (order.status === 'cancelled') throw badRequest('Cancelled orders cannot be processed');
+  if (isTerminalFulfilmentOrder(order)) throw badRequest('This delivery is already fulfilled');
+  assertFulfilmentEligible(order, 'Unpaid or payment-failed orders cannot enter fulfilment');
 };
 const riderView = (order) => {
   if (!order) return order;
@@ -56,6 +60,9 @@ export const riderRepository = {
     const records = env.dbMode === 'mongodb'
       ? await Order.find({
         fulfilmentMethod: 'delivery',
+        status: { $nin: ['payment_pending', 'payment_failed', 'cancellation_requested', 'cancelled', 'delivered', 'collected'] },
+        'payment.status': { $nin: ['simulated_pending', 'simulated_failed', 'verified_failure'] },
+        'cancellation.status': { $nin: ['pending', 'approved'] },
         'warehouse.stage': 'ready_dispatch',
         'warehouse.handedOverAt': { $exists: true, $ne: null },
         $or: [{ 'rider.riderId': '' }, { 'rider.riderId': null }, { rider: { $exists: false } }]
@@ -65,7 +72,7 @@ export const riderRepository = {
         item.warehouse?.stage === 'ready_dispatch' &&
         item.warehouse?.handedOverAt &&
         !item.rider?.riderId
-      );
+      ).filter((item) => !['payment_pending', 'payment_failed', 'cancellation_requested', 'cancelled', 'delivered', 'collected'].includes(item.status));
     return records.map(normalize).map(availableView);
   },
   async listAssigned(riderId, { status = 'all' } = {}) {
