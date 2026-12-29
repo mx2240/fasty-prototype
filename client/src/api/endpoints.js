@@ -238,10 +238,10 @@ export const listRiderDeliveries = (params = {}, token) =>
   rider(`/deliveries?${new URLSearchParams(params)}`, {}, token);
 export const getRiderDelivery = (orderNumber, token) =>
   rider(`/deliveries/${encodeURIComponent(orderNumber)}`, {}, token);
-export const collectRiderDelivery = (orderNumber, bagIds, token, qrReference) =>
+export const collectRiderDelivery = (orderNumber, bagIds, token) =>
   rider(`/deliveries/${encodeURIComponent(orderNumber)}/collect`, {
     method: 'POST',
-    body: { bagIds, ...(qrReference ? { qrReference } : {}) }
+    body: { bagIds }
   }, token);
 export const verifyRiderQr = (orderNumber, reference, token) =>
   rider(`/deliveries/${encodeURIComponent(orderNumber)}/verify-qr`, { method: 'POST', body: { reference } }, token);

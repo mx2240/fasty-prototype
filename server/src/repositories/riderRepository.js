@@ -207,23 +207,39 @@ export const riderRepository = {
       }
       if (order.rider.qrVerifiedAt) throw conflict('This order QR code has already been verified by this rider');
     }
-    const expected = (order.warehouse.bags || []).map((bag) => bag.bagId).sort();
-    const received = [...new Set(bagIds)].sort();
-    if (expected.length !== received.length || expected.some((id, index) => id !== received[index])) {
+    const requiredBags = order.warehouse.bags || [];
+    const expected = requiredBags.map((bag) => bag.bagId).sort();
+    const received = [...bagIds].sort();
+    if (new Set(received).size !== received.length
+      || expected.length !== received.length
+      || expected.some((id, index) => id !== received[index])) {
       throw badRequest('Bag verification failed: expected exactly the warehouse bag references');
     }
-    // Keep the historical bag-ID collection contract for existing records and
-    // clients. When the new QR collection flow is used, every bag must already
-    // have an independent rider verification.
-    const individuallyIdentified = (order.warehouse.bags || []).some((bag) => bag.qrReference);
-    if (qrReference && individuallyIdentified && (order.warehouse.bags || []).some((bag) => !bag.riderQrVerifiedAt)) {
-      throw badRequest('Verify every individual delivery-bag QR before collection');
+    /*
+     * Collection is based only on persisted verification state. Bag IDs identify
+     * the physical bags being handed over; they are not authentication and must
+     * never substitute for QR verification.
+     *
+     * New/migrated orders use one QR reference per bag. A legacy order is safe
+     * to collect only when it has no bag references at all and has the older
+     * order-level reference, which the rider must have verified separately.
+     * Mixed or missing references are deliberately rejected rather than
+     * silently converted into verified bags.
+     */
+    const hasBagReferences = requiredBags.some((bag) => Boolean(bag.qrReference));
+    const allBagsHaveReferences = requiredBags.length > 0
+      && requiredBags.every((bag) => Boolean(bag.qrReference));
+    if (hasBagReferences) {
+      if (!allBagsHaveReferences || requiredBags.some((bag) => !bag.riderQrVerifiedAt)) {
+        throw badRequest('Verify every individual delivery-bag QR before collection');
+      }
+    } else if (!order.warehouse.qrReference || !order.rider.qrVerifiedAt) {
+      throw badRequest('Verify the legacy order QR before collection');
     }
     const updated = await this.save(orderNumber, {
       status: 'out_for_delivery',
       'rider.status': 'collected',
       'rider.collectedAt': new Date(),
-      ...(qrReference ? { 'rider.qrVerifiedAt': new Date(), 'rider.qrVerifiedBy': riderId } : {})
     });
     await warehouseRepository.activity({
       orderNumber,

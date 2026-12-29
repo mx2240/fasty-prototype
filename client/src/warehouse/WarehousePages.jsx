@@ -13,6 +13,7 @@ import { Card } from '../components/ui/Card.jsx';
 import { Alert } from '../components/ui/Alert.jsx';
 import { Spinner } from '../components/ui/Spinner.jsx';
 import { DeliveryBagLabelPreview } from '../components/labels/LabelPreview.jsx';
+import { useToast } from '../context/ToastContext.jsx';
 
 const money = (value) => `GHS ${Number(value || 0).toFixed(2)}`;
 const stageName = (value) => String(value || '').replaceAll('_', ' ');
@@ -27,7 +28,7 @@ function useLoad(loader, deps) {
 }
 function PageTitle({ title, description }) { return <div><h1 className="text-3xl font-extrabold tracking-tight text-ink">{title}</h1><p className="mt-1.5 text-sm text-ink-muted">{description}</p></div>; }
 function ErrorState({ error }) { return error ? <Alert tone="error" title="Could not load warehouse data">{error}</Alert> : null; }
-function QrDisplay({ reference }) {
+function QrDisplay({ reference, title = 'Delivery-bag QR' }) {
   const [src, setSrc] = useState('');
   useEffect(() => {
     let active = true;
@@ -36,7 +37,7 @@ function QrDisplay({ reference }) {
     return () => { active = false; };
   }, [reference]);
   if (!reference) return null;
-  return <div className="flex flex-col items-center rounded-xl border border-surface-border bg-white p-4"><p className="mb-3 text-sm font-extrabold text-ink">Delivery-bag QR</p>{src ? <img className="h-64 w-64" src={src} alt="Secure delivery bag QR code" /> : <div className="h-64 w-64 animate-pulse bg-surface-alt" />}{<p className="mt-3 break-all text-center font-mono text-xs text-ink-muted">{reference}</p>}<p className="mt-2 text-center text-xs text-ink-muted">Contains only a secure reference; no customer or payment information.</p></div>;
+   return <div className="flex flex-col items-center rounded-xl border border-surface-border bg-white p-4"><p className="mb-3 text-sm font-extrabold text-ink">{title}</p>{src ? <img className="h-64 w-64" src={src} alt={`${title} secure QR code`} /> : <div className="h-64 w-64 animate-pulse bg-surface-alt" />}{<p className="mt-3 break-all text-center font-mono text-xs text-ink-muted">{reference}</p>}<p className="mt-2 text-center text-xs text-ink-muted">Contains only a secure reference; no customer or payment information.</p></div>;
 }
 function OrderTable({ orders }) { return <div className="overflow-x-auto rounded-2xl border border-surface-border bg-surface-card"><table className="w-full text-left text-sm"><thead className="bg-surface-alt text-xs uppercase tracking-wide text-ink-muted"><tr>{['Order', 'Customer', 'Items', 'Fulfilment', 'Payment', 'Stage', ''].map((label) => <th className="px-4 py-3" key={label}>{label}</th>)}</tr></thead><tbody>{orders.map((order) => <tr className="border-t border-surface-border" key={order.orderNumber}><td className="px-4 py-3 font-bold"><Link className="text-brand" to={`/warehouse/orders/${order.orderNumber}`}>{order.orderNumber}</Link><p className="text-xs font-normal text-ink-muted">{new Date(order.createdAt).toLocaleString()}</p></td><td className="px-4 py-3">{order.customerName}</td><td className="px-4 py-3">{order.items?.length || 0} lines / {order.items?.reduce((sum, item) => sum + item.quantity, 0) || 0} units</td><td className="px-4 py-3 capitalize">{order.fulfilmentMethod}</td><td className="px-4 py-3">{order.payment?.status || 'simulated'}</td><td className="px-4 py-3"><Badge tone="brand">{stageName(order.warehouse?.stage)}</Badge></td><td className="px-4 py-3"><Link className="font-bold text-brand" to={`/warehouse/orders/${order.orderNumber}`}>Open</Link></td></tr>)}</tbody></table></div>; }
 
@@ -63,17 +64,42 @@ export function WarehouseOrderDetailPage() {
   const [qrReference, setQrReference] = useState('');
   const [qrMessage, setQrMessage] = useState('');
   const [qrTone, setQrTone] = useState('neutral');
+  const { notify } = useToast();
   const result = useLoad(() => api.getWarehouseOrder(orderNumber, demoToken), [orderNumber, demoToken]);
   const act = async (callback) => { setBusy(true); setActionError(''); try { await callback(); await result.reload(); } catch (error) { setActionError(error.message); } finally { setBusy(false); } };
   if (result.loading) return <Spinner label="Loading order" />;
   if (result.error || !result.data) return <ErrorState error={result.error || 'Order not found'} />;
   const order = result.data;
+  const bags = order.warehouse.bags || [];
+  const hasBagReferences = bags.some((bag) => bag.qrReference);
   const verifyQr = async (event) => {
-    event.preventDefault(); setQrMessage('');
-    try { await api.verifyWarehouseQr(qrReference, orderNumber, demoToken); setQrTone('success'); setQrMessage('Valid QR: this code belongs to this order and is now verified.'); await result.reload(); }
-    catch (error) { setQrTone('error'); setQrMessage(error.message); }
+    event.preventDefault();
+    const reference = qrReference.trim();
+    if (!reference) {
+      setQrTone('error');
+      setQrMessage('Enter the 43-character secure QR reference.');
+      return;
+    }
+    if (busy) return;
+    setBusy(true);
+    setQrMessage('');
+    try {
+      await api.verifyWarehouseQr(reference, orderNumber, demoToken);
+      setQrTone('success');
+      setQrMessage('Valid QR: this code belongs to this order and is now verified.');
+      notify('Bag QR verified successfully.', 'success');
+      setQrReference('');
+      await result.reload();
+    } catch (error) {
+      const message = error?.message || 'QR verification failed. Please try again.';
+      setQrTone('error');
+      setQrMessage(message);
+      notify(message, 'error');
+    } finally {
+      setBusy(false);
+    }
   };
-  return <div className="space-y-6"><Link className="text-sm font-bold text-brand" to="/warehouse">← Warehouse overview</Link><div className="flex flex-wrap items-end justify-between gap-3"><PageTitle title={order.orderNumber} description={`${order.customerName} · ${order.customerPhone} · ${order.fulfilmentMethod}`} /><Badge tone="brand">{stageName(order.warehouse.stage)}</Badge></div>{actionError && <Alert tone="error" title="Warehouse action failed">{actionError}</Alert>}{order.warehouse.qrReference && <div className="grid gap-6 lg:grid-cols-[280px_1fr]"><QrDisplay reference={order.warehouse.qrReference} /><Card className="p-6"><h2 className="text-lg font-extrabold">Verify delivery-bag QR</h2><p className="mt-1 text-sm text-ink-muted">Enter the reference printed below the QR or from a scanner. Camera scanning is not enabled in this prototype.</p><form className="mt-4 flex flex-col gap-2 sm:flex-row" onSubmit={verifyQr}><input aria-label="QR reference" value={qrReference} onChange={(event) => setQrReference(event.target.value)} placeholder="FASTY-BAG reference" className="flex-1 rounded-lg border border-surface-border px-3 py-2 font-mono" /><Button disabled={!qrReference.trim() || busy}>Verify QR</Button></form>{order.warehouse.qrVerifiedAt && <p className="mt-3 text-sm font-bold text-emerald-700">Warehouse verified {new Date(order.warehouse.qrVerifiedAt).toLocaleString()}.</p>}{qrMessage && <p role="status" className={`mt-3 text-sm font-bold ${qrTone === 'success' ? 'text-emerald-700' : 'text-rose-700'}`}>{qrMessage}</p>}</Card></div>}<Card className="p-6"><div className="flex flex-wrap gap-3">{order.warehouse.stage === 'new' && <Button disabled={busy} onClick={() => act(() => api.claimWarehouseOrder(orderNumber, demoToken))}>Claim order and start picking</Button>}{order.warehouse.stage === 'picking' && <Button disabled={busy} onClick={() => act(() => api.finishWarehousePicking(orderNumber, demoToken))}>Finish picking</Button>}{order.warehouse.stage === 'picked' && <Button disabled={busy} onClick={() => act(() => api.startWarehousePacking(orderNumber, demoToken))}>Start packing</Button>}{['ready_dispatch'].includes(order.warehouse.stage) && <Button disabled={busy} onClick={() => act(() => api.recordWarehouseHandover(orderNumber, demoToken))}>Record rider handover</Button>}</div></Card>{order.warehouse.stage === 'picking' && <BarcodeScanner order={order} token={demoToken} disabled={busy} onConfirmed={result.reload} />}<Card className="p-6"><h2 className="mb-4 text-lg font-extrabold">Picking checklist</h2><div className="space-y-3">{order.items.map((item) => <PickRow key={item.productId} item={item} disabled={order.warehouse.stage !== 'picking' || busy} onPick={(body) => act(() => api.pickWarehouseItem(orderNumber, item.productId, body, demoToken))} />)}</div></Card>{['packing', 'picked'].includes(order.warehouse.stage) && <PackingPanel order={order} busy={busy} act={act} demoToken={demoToken} />}{order.fulfilmentMethod === 'pickup' && order.warehouse.stage === 'ready_pickup' && <Card className="p-6"><h2 className="text-lg font-extrabold">Customer pickup verification</h2><p className="mt-1 text-sm text-ink-muted">Ask the customer for the six-digit pickup PIN shown on their tracking page.</p><div className="mt-4 flex gap-3"><input aria-label="Customer pickup PIN" inputMode="numeric" maxLength={6} value={verification} onChange={(event) => setVerification(event.target.value.replace(/\D/g, '').slice(0, 6))} placeholder="Enter 6-digit pickup PIN" className="rounded-lg border border-surface-border bg-surface-alt px-3 py-2 text-center tracking-widest" /><Button disabled={busy || verification.length !== 6} onClick={() => act(() => api.completeWarehousePickup(orderNumber, verification, demoToken))}>Complete pickup</Button></div></Card>}</div>;
+  return <div className="space-y-6"><Link className="text-sm font-bold text-brand" to="/warehouse">← Warehouse overview</Link><div className="flex flex-wrap items-end justify-between gap-3"><PageTitle title={order.orderNumber} description={`${order.customerName} · ${order.customerPhone} · ${order.fulfilmentMethod}`} /><Badge tone="brand">{stageName(order.warehouse.stage)}</Badge></div>{actionError && <Alert tone="error" title="Warehouse action failed">{actionError}</Alert>}{(bags.length || order.warehouse.qrReference) && <div className="space-y-4"><div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">{bags.map((bag) => <div key={bag.bagId} className="space-y-3"><p className="font-extrabold text-ink">{bag.bagId} · bag {bag.sequence} of {bag.totalBags || bags.length}</p>{bag.qrReference ? <QrDisplay reference={bag.qrReference} title={`${bag.bagId} QR`} /> : <Card className="p-4 text-sm text-ink-muted">No individual QR reference has been migrated for this bag.</Card>}<Card className="p-4">{bag.warehouseQrVerifiedAt ? <p className="text-sm font-bold text-emerald-700">Verified {new Date(bag.warehouseQrVerifiedAt).toLocaleString()}.</p> : <p className="text-sm text-ink-muted">Not verified yet.</p>}</Card></div>)}</div>{!hasBagReferences && order.warehouse.qrReference && <Card className="p-4 text-sm text-ink-muted">Legacy compatibility: this order uses its order-level QR reference. It is not proof that individual bags are verified.</Card>}<Card className="p-6"><h2 className="text-lg font-extrabold">Verify delivery-bag QR</h2><p className="mt-1 text-sm text-ink-muted">Enter the 43-character secure reference printed below the QR or from a scanner. Camera scanning is not enabled in this prototype.</p><form className="mt-4 flex flex-col gap-2 sm:flex-row" onSubmit={verifyQr}><input aria-label="QR reference" value={qrReference} onChange={(event) => setQrReference(event.target.value)} placeholder="43-character secure reference" className="flex-1 rounded-lg border border-surface-border px-3 py-2 font-mono" /><Button type="submit" disabled={busy}>{busy ? 'Verifying…' : 'Verify QR'}</Button></form>{qrMessage && <p role="status" className={`mt-3 text-sm font-bold ${qrTone === 'success' ? 'text-emerald-700' : 'text-rose-700'}`}>{qrMessage}</p>}</Card></div>}<Card className="p-6"><div className="flex flex-wrap gap-3">{order.warehouse.stage === 'new' && <Button disabled={busy} onClick={() => act(() => api.claimWarehouseOrder(orderNumber, demoToken))}>Claim order and start picking</Button>}{order.warehouse.stage === 'picking' && <Button disabled={busy} onClick={() => act(() => api.finishWarehousePicking(orderNumber, demoToken))}>Finish picking</Button>}{order.warehouse.stage === 'picked' && <Button disabled={busy} onClick={() => act(() => api.startWarehousePacking(orderNumber, demoToken))}>Start packing</Button>}{['ready_dispatch'].includes(order.warehouse.stage) && <Button disabled={busy} onClick={() => act(() => api.recordWarehouseHandover(orderNumber, demoToken))}>Record rider handover</Button>}</div></Card>{order.warehouse.stage === 'picking' && <BarcodeScanner order={order} token={demoToken} disabled={busy} onConfirmed={result.reload} />}<Card className="p-6"><h2 className="mb-4 text-lg font-extrabold">Picking checklist</h2><div className="space-y-3">{order.items.map((item) => <PickRow key={item.productId} item={item} disabled={order.warehouse.stage !== 'picking' || busy} onPick={(body) => act(() => api.pickWarehouseItem(orderNumber, item.productId, body, demoToken))} />)}</div></Card>{['packing', 'picked'].includes(order.warehouse.stage) && <PackingPanel order={order} busy={busy} act={act} demoToken={demoToken} />}{order.fulfilmentMethod === 'pickup' && order.warehouse.stage === 'ready_pickup' && <Card className="p-6"><h2 className="text-lg font-extrabold">Customer pickup verification</h2><p className="mt-1 text-sm text-ink-muted">Ask the customer for the six-digit pickup PIN shown on their tracking page.</p><div className="mt-4 flex gap-3"><input aria-label="Customer pickup PIN" inputMode="numeric" maxLength={6} value={verification} onChange={(event) => setVerification(event.target.value.replace(/\D/g, '').slice(0, 6))} placeholder="Enter 6-digit pickup PIN" className="rounded-lg border border-surface-border bg-surface-alt px-3 py-2 text-center tracking-widest" /><Button disabled={busy || verification.length !== 6} onClick={() => act(() => api.completeWarehousePickup(orderNumber, verification, demoToken))}>Complete pickup</Button></div></Card>}</div>;
 }
 function BarcodeScanner({ order, token, disabled, onConfirmed }) {
   const [barcode, setBarcode] = useState('');

@@ -144,6 +144,13 @@ describe('platform integration workflows', () => {
       (item) => item.orderNumber === order.orderNumber
     ).rider.deliveryPin;
 
+    const bagReference = memoryStore.orders.find((item) => item.orderNumber === order.orderNumber)
+      .warehouse.bags[0].qrReference;
+    assert.equal((await request(`/rider/deliveries/${order.orderNumber}/verify-qr`, {
+      method: 'POST',
+      token: rider,
+      body: { reference: bagReference }
+    })).status, 200);
     const collected = await request(`/rider/deliveries/${order.orderNumber}/collect`, {
       method: 'POST',
       token: rider,
@@ -185,6 +192,13 @@ describe('platform integration workflows', () => {
     assert.ok(riderQueue.payload.data.some((item) => item.orderNumber === order.orderNumber));
     assert.equal(riderQueue.payload.data.find((item) => item.orderNumber === order.orderNumber).rider.deliveryPin, undefined);
 
+    const bagReference = memoryStore.orders.find((item) => item.orderNumber === order.orderNumber)
+      .warehouse.bags[0].qrReference;
+    assert.equal((await request(`/rider/deliveries/${order.orderNumber}/verify-qr`, {
+      method: 'POST',
+      token: rider,
+      body: { reference: bagReference }
+    })).status, 200);
     const collected = await request(`/rider/deliveries/${order.orderNumber}/collect`, {
       method: 'POST',
       token: rider,

@@ -350,6 +350,12 @@ describe('customer pickup PIN verification workflow', () => {
     const riderOrder = riderList.payload.data.find((item) => item.orderNumber === order.orderNumber);
     assert.equal(riderOrder.rider.deliveryPin, undefined);
 
+    const legacyReference = deliveryRecord.warehouse.qrReference;
+    assert.equal((await request(`/rider/deliveries/${order.orderNumber}/verify-qr`, {
+      method: 'POST',
+      token: rider,
+      body: { reference: legacyReference }
+    })).status, 200);
     const collected = await request(`/rider/deliveries/${order.orderNumber}/collect`, {
       method: 'POST',
       token: rider,

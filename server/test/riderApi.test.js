@@ -37,6 +37,7 @@ async function createDelivery(customerToken) {
     ...(order.warehouse || {}),
     stage: 'ready_dispatch',
     handedOverAt: new Date().toISOString(),
+    qrReference: `legacy-order-${orderNumber}`,
     bags: [{ bagId: `BAG-${orderNumber}-01`, sequence: 1, status: 'packed', items: [] }]
   };
   return orderNumber;
@@ -80,6 +81,11 @@ describe('rider operations API', () => {
     const orderNumber = await createDelivery(customer);
     assert.equal((await request(`/admin/deliveries/${orderNumber}/assign`, { method: 'POST', token: admin, body: { riderId: 'usr-rider' } })).status, 200);
     assert.equal((await request(`/rider/deliveries/${orderNumber}/collect`, { method: 'POST', token: rider, body: { bagIds: ['WRONG-BAG'] } })).status, 400);
+    assert.equal((await request(`/rider/deliveries/${orderNumber}/collect`, { method: 'POST', token: rider, body: { bagIds: [`BAG-${orderNumber}-01`] } })).status, 400);
+    const legacyQr = memoryStore.orders.find((order) => order.orderNumber === orderNumber).warehouse.qrReference;
+    assert.equal((await request(`/rider/deliveries/${orderNumber}/verify-qr`, {
+      method: 'POST', token: rider, body: { reference: legacyQr }
+    })).status, 200);
     assert.equal((await request(`/rider/deliveries/${orderNumber}/collect`, { method: 'POST', token: rider, body: { bagIds: [`BAG-${orderNumber}-01`] } })).status, 200);
     assert.equal((await request(`/rider/deliveries/${orderNumber}/deliver`, { method: 'POST', token: rider, body: { pin: '000000' } })).status, 400);
     const adminDeliveries = await request('/admin/deliveries', { token: admin });
@@ -88,6 +94,68 @@ describe('rider operations API', () => {
     assert.equal(delivered.status, 200);
     assert.equal(delivered.payload.data.status, 'delivered');
     assert.equal((await request(`/rider/deliveries/${orderNumber}/deliver`, { method: 'POST', token: rider, body: { pin } })).status, 400);
+  });
+
+  it('requires every individual bag QR, in any scan sequence, before collection', async () => {
+    const customer = await login('customer.demo@fasty.example');
+    const warehouse = await login('warehouse.demo@fasty.example');
+    const admin = await login('admin.demo@fasty.example');
+    const rider = await login('rider.demo@fasty.example');
+    const orderNumber = await createDelivery(customer);
+    const reset = memoryStore.orders.find((order) => order.orderNumber === orderNumber);
+    reset.status = 'placed';
+    reset.items = reset.items.map((item) => ({ ...item, quantity: 2, pickStatus: 'pending', pickedQuantity: 0 }));
+    reset.warehouse = { stage: 'new', claimedBy: '', bags: [] };
+    const post = (path, body) => request(path, { method: 'POST', token: warehouse, body });
+    await post(`/warehouse/orders/${orderNumber}/claim`);
+    await post(`/warehouse/orders/${orderNumber}/pick/prd-plantain`, { quantity: 2 });
+    await post(`/warehouse/orders/${orderNumber}/finish-picking`);
+    await post(`/warehouse/orders/${orderNumber}/start-packing`);
+    const first = (await post(`/warehouse/orders/${orderNumber}/bags`)).payload.data.warehouse.bags[0];
+    const second = (await post(`/warehouse/orders/${orderNumber}/bags`)).payload.data.warehouse.bags[1];
+    await post(`/warehouse/orders/${orderNumber}/bags/${first.bagId}/items`, { productId: 'prd-plantain', quantity: 1 });
+    await post(`/warehouse/orders/${orderNumber}/bags/${second.bagId}/items`, { productId: 'prd-plantain', quantity: 1 });
+    await post(`/warehouse/orders/${orderNumber}/bags/${first.bagId}/pack`);
+    await post(`/warehouse/orders/${orderNumber}/bags/${second.bagId}/pack`);
+    const ready = (await post(`/warehouse/orders/${orderNumber}/ready`)).payload.data;
+    await post(`/warehouse/orders/${orderNumber}/handover`);
+    await request(`/admin/deliveries/${orderNumber}/assign`, { method: 'POST', token: admin, body: { riderId: 'usr-rider' } });
+
+    const bags = ready.warehouse.bags;
+    assert.equal((await request(`/rider/deliveries/${orderNumber}/collect`, {
+      method: 'POST', token: rider, body: { bagIds: bags.map((bag) => bag.bagId) }
+    })).status, 400);
+    assert.equal((await request(`/rider/deliveries/${orderNumber}/verify-qr`, {
+      method: 'POST', token: rider, body: { reference: bags[1].qrReference }
+    })).status, 200);
+    assert.equal((await request(`/rider/deliveries/${orderNumber}/collect`, {
+      method: 'POST', token: rider, body: { bagIds: bags.map((bag) => bag.bagId) }
+    })).status, 400);
+    assert.equal((await request(`/rider/deliveries/${orderNumber}/verify-qr`, {
+      method: 'POST', token: rider, body: { reference: bags[0].qrReference }
+    })).status, 200);
+    assert.equal((await request(`/rider/deliveries/${orderNumber}/verify-qr`, {
+      method: 'POST', token: rider, body: { reference: bags[0].qrReference }
+    })).status, 409);
+    const collected = await request(`/rider/deliveries/${orderNumber}/collect`, {
+      method: 'POST', token: rider, body: { bagIds: [bags[1].bagId, bags[0].bagId] }
+    });
+    assert.equal(collected.status, 200);
+    assert.equal(collected.payload.data.rider.status, 'collected');
+  });
+
+  it('rejects bag-ID-only collection for a partially migrated order', async () => {
+    const customer = await login('customer.demo@fasty.example');
+    const admin = await login('admin.demo@fasty.example');
+    const rider = await login('rider.demo@fasty.example');
+    const orderNumber = await createDelivery(customer);
+    const order = memoryStore.orders.find((item) => item.orderNumber === orderNumber);
+    order.warehouse.bags[0].qrReference = 'partial-migration-reference';
+    await request(`/admin/deliveries/${orderNumber}/assign`, { method: 'POST', token: admin, body: { riderId: 'usr-rider' } });
+
+    assert.equal((await request(`/rider/deliveries/${orderNumber}/collect`, {
+      method: 'POST', token: rider, body: { bagIds: [order.warehouse.bags[0].bagId] }
+    })).status, 400);
   });
 
   it('lists privacy-safe available orders and atomically lets only one rider claim', async () => {
@@ -246,6 +314,13 @@ describe('rider operations API', () => {
     const riderBList = await request('/rider/deliveries', { token: riderB });
     assert.equal(riderBList.payload.data.some((order) => order.orderNumber === orderNumber), false);
 
+    const bagReference = memoryStore.orders.find((item) => item.orderNumber === orderNumber)
+      .warehouse.bags[0].qrReference;
+    assert.equal((await request(`/rider/deliveries/${orderNumber}/verify-qr`, {
+      method: 'POST',
+      token: riderA,
+      body: { reference: bagReference }
+    })).status, 200);
     assert.equal((await request(`/rider/deliveries/${orderNumber}/collect`, {
       method: 'POST',
       token: riderA,

@@ -153,4 +153,42 @@ describe('delivery-bag QR verification', () => {
       method: 'POST', token: rider, body: { reference: first.reference }
     })).status, 409);
   });
+
+  it('persists warehouse verification on the scanned bag after order reload', async () => {
+    const customer = await login('customer.demo@fasty.example');
+    const warehouse = await login('warehouse.demo@fasty.example');
+    const prepared = await readyOrder(customer, warehouse);
+    const before = (await request(`/warehouse/orders/${prepared.orderNumber}`, { token: warehouse })).payload.data;
+    const bag = before.warehouse.bags[0];
+
+    assert.equal(bag.warehouseQrVerifiedAt, null);
+    assert.equal((await request('/warehouse/qr/verify', {
+      method: 'POST', token: warehouse,
+      body: { reference: bag.qrReference, orderNumber: prepared.orderNumber }
+    })).status, 200);
+
+    const after = (await request(`/warehouse/orders/${prepared.orderNumber}`, { token: warehouse })).payload.data;
+    assert.ok(after.warehouse.bags[0].warehouseQrVerifiedAt);
+    assert.equal(after.warehouse.qrVerifiedAt, null);
+  });
+
+  it('rejects a wrong-order or duplicate individual bag QR scan', async () => {
+    const customer = await login('customer.demo@fasty.example');
+    const warehouse = await login('warehouse.demo@fasty.example');
+    const first = await readyOrder(customer, warehouse);
+    const second = await readyOrder(customer, warehouse);
+
+    assert.equal((await request('/warehouse/qr/verify', {
+      method: 'POST', token: warehouse,
+      body: { reference: first.reference, orderNumber: second.orderNumber }
+    })).status, 400);
+    assert.equal((await request('/warehouse/qr/verify', {
+      method: 'POST', token: warehouse,
+      body: { reference: first.reference, orderNumber: first.orderNumber }
+    })).status, 200);
+    assert.equal((await request('/warehouse/qr/verify', {
+      method: 'POST', token: warehouse,
+      body: { reference: first.reference, orderNumber: first.orderNumber }
+    })).status, 409);
+  });
 });
