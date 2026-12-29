@@ -22,6 +22,7 @@ function loadEnv(overrides = {}) {
       NODE_ENV: 'test',
       DB_MODE: '',
       MONGODB_URI: '',
+      MONGODB_TEST_URI: '',
       ...overrides
     },
     encoding: 'utf8'
@@ -71,5 +72,15 @@ describe('production database configuration', () => {
     assert.equal(result.status, 0);
     assert.deepEqual(JSON.parse(result.stdout), { nodeEnv: 'production', dbMode: 'mongodb' });
     assert.doesNotMatch(result.stdout, /staging\.example\.invalid|fasty_staging/);
+  });
+
+  it('accepts a valid standard multi-host MongoDB test URI', () => {
+    const result = loadEnv({
+      NODE_ENV: 'test',
+      DB_MODE: 'mongodb',
+      MONGODB_TEST_URI: 'mongodb://integration-user:secret@host1:27017,host2:27017/fasty-integration-test'
+    });
+    assert.equal(result.status, 0);
+    assert.deepEqual(JSON.parse(result.stdout), { nodeEnv: 'test', dbMode: 'mongodb' });
   });
 });
