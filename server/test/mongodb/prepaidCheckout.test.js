@@ -15,6 +15,7 @@ let Product;
 let Promotion;
 let User;
 let createApp;
+let createMongoIntegrationContext;
 
 const createdOrderNumbers = new Set();
 const createdPromotionCodes = new Set();
