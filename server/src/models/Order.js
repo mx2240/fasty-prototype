@@ -45,9 +45,10 @@ const orderSchema = new mongoose.Schema(
     deliveryAddress: { type: String, default: '' },
     status: {
       type: String,
-      enum: ['placed', 'confirmed', 'packing', 'out_for_delivery', 'delivered', 'cancelled'],
+      enum: ['placed', 'confirmed', 'packing', 'out_for_delivery', 'delivered', 'cancellation_requested', 'cancelled'],
       default: 'placed'
     },
+    stateVersion: { type: Number, min: 0, default: 0 },
     payment: {
       method: { type: String, required: true, default: 'simulated' },
       status: { type: String, required: true, default: 'simulated_paid' },
@@ -77,6 +78,10 @@ const orderSchema = new mongoose.Schema(
       note: { type: String, default: '' },
       requestedBy: { type: String, default: '' },
       requestedAt: Date,
+      previousLifecycleState: { type: String, default: '' },
+      previousWarehouseStage: { type: String, default: '' },
+      previousRiderStatus: { type: String, default: '' },
+      requestVersion: { type: Number, min: 0 },
       decidedBy: { type: String, default: '' },
       decidedAt: Date,
       decisionNote: { type: String, default: '' }

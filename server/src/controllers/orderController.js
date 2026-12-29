@@ -462,27 +462,6 @@ async function loadOwnedOrder(orderNumber, user) {
   return order;
 }
 
-async function finalizeCancellation(order, actor, input, decisionNote = '') {
-  const now = new Date();
-  const updated = await orderRepository.finalizeCancellationWithInventory({
-    orderNumber: order.orderNumber,
-    items: order.inventoryReservedAt ? order.items : [],
-    filter: { status: { $in: ['placed', 'confirmed'] } },
-    patch: {
-      status: 'cancelled',
-      inventoryReleasedAt: order.inventoryReservedAt ? now : order.inventoryReleasedAt,
-      'cancellation.status': 'approved',
-      'cancellation.reason': input.reason || order.cancellation?.reason || '',
-      'cancellation.note': input.note ?? order.cancellation?.note ?? '',
-      'cancellation.decidedBy': actor.id,
-      'cancellation.decidedAt': now,
-      'cancellation.decisionNote': decisionNote
-    }
-  });
-  if (!updated) throw badRequest('This order is already cancelled');
-  return updated;
-}
-
 export const requestCancellation = asyncHandler(async (req, res) => {
   const input = req.validated.body;
   const order = await loadOwnedOrder(req.validated.params.orderNumber, req.demoUser);
@@ -496,21 +475,19 @@ export const requestCancellation = asyncHandler(async (req, res) => {
 
   const now = new Date();
   const warehouseStage = order.warehouse?.stage || 'new';
-  if (directCancellationStatuses.has(order.status) && warehouseStage === 'new' && !order.warehouse?.claimedBy) {
-    const updated = await finalizeCancellation({ ...order, cancellation: { ...order.cancellation, ...input } }, req.demoUser, input, 'Direct customer cancellation');
-    await warehouseRepository.activity({ orderNumber: order.orderNumber, type: 'cancellation_approved', message: `${req.demoUser.name} cancelled the order before warehouse processing`, user: req.demoUser });
-    return sendSuccess(res, { data: updated, message: 'Cancellation successful' });
-  }
-  if (!processingStages.has(warehouseStage)) {
+  const canRequest = processingStages.has(warehouseStage)
+    || (directCancellationStatuses.has(order.status) && warehouseStage === 'new' && !order.warehouse?.claimedBy);
+  if (!canRequest) {
     throw badRequest('Cancellation is unavailable for this order at its current stage');
   }
-  const updated = await orderRepository.update(order.orderNumber, {
-    'cancellation.status': 'pending',
-    'cancellation.reason': input.reason,
-    'cancellation.note': input.note,
-    'cancellation.requestedBy': req.demoUser.id,
-    'cancellation.requestedAt': now
+  const updated = await orderRepository.requestCancellationSnapshot({
+    orderNumber: order.orderNumber,
+    requestedBy: req.demoUser.id,
+    requestedAt: now,
+    reason: input.reason,
+    note: input.note
   });
+  if (!updated) throw conflict('The order changed before cancellation could be requested');
   await warehouseRepository.activity({ orderNumber: order.orderNumber, type: 'cancellation_requested', message: `${req.demoUser.name} requested cancellation: ${input.reason}${input.note ? ` — ${input.note}` : ''}`, user: req.demoUser });
   return sendSuccess(res, { data: updated, message: 'Cancellation request submitted for admin review' });
 });

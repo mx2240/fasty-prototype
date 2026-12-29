@@ -68,6 +68,7 @@ describe('payment simulation and reservation audit coverage', () => {
 
   it('releases a reservation exactly once on supported direct cancellation', async () => {
     const customer = await login('customer.demo@fasty.example');
+    const admin = await login('admin.demo@fasty.example');
     const product = memoryStore.products.find((item) => item.id === 'prd-plantain');
     const created = await request('/orders', {
       method: 'POST',
@@ -93,7 +94,15 @@ describe('payment simulation and reservation audit coverage', () => {
       body
     });
     assert.equal(cancelled.status, 200);
-    assert.equal(cancelled.payload.data.status, 'cancelled');
+    assert.equal(cancelled.payload.data.status, 'cancellation_requested');
+    assert.equal(product.reserved, 1);
+    const approved = await request(`/admin/orders/${orderNumber}/cancellation`, {
+      method: 'POST',
+      token: admin,
+      body: { decision: 'approve' }
+    });
+    assert.equal(approved.status, 200);
+    assert.equal(approved.payload.data.status, 'cancelled');
     assert.equal(product.reserved, 0);
 
     const duplicate = await request(`/orders/${orderNumber}/cancel`, {

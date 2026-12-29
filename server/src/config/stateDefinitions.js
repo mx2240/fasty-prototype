@@ -1,7 +1,7 @@
 /**
  * Shared state vocabulary for the order, payment, and inventory-reservation
- * domains. These definitions are intentionally not wired into existing
- * controllers or Mongoose schemas during Stage 1.
+ * domains. Legacy persisted/API values remain supported while newer workflow
+ * paths use this vocabulary for validation and concurrency decisions.
  */
 
 export const ORDER_LIFECYCLE_STATES = Object.freeze([

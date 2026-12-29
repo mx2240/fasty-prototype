@@ -22,6 +22,11 @@ const normalize = (doc) => {
 };
 const findMemory = (orderNumber) => memoryStore.orders.find((item) => item.orderNumber === orderNumber);
 const pin = () => String(randomInt(100000, 1000000));
+const rejectCancellationPending = (order) => {
+  if (order.cancellation?.status === 'pending' || order.status === 'cancellation_requested') {
+    throw conflict('Delivery operations are paused while cancellation is pending review');
+  }
+};
 const riderView = (order) => {
   if (!order) return order;
   const view = { ...order, rider: { ...(order.rider || {}) } };
@@ -77,7 +82,11 @@ export const riderRepository = {
   },
   async save(orderNumber, patch) {
     if (env.dbMode === 'mongodb') {
-      return normalize(await Order.findOneAndUpdate({ orderNumber }, { $set: patch }, { new: true, runValidators: true }).lean());
+      return normalize(await Order.findOneAndUpdate(
+        { orderNumber },
+        { $set: patch, $inc: { stateVersion: 1 } },
+        { new: true, runValidators: true }
+      ).lean());
     }
     const index = memoryStore.orders.findIndex((item) => item.orderNumber === orderNumber);
     if (index < 0) return null;
@@ -90,11 +99,13 @@ export const riderRepository = {
       target[parts.at(-1)] = value;
     }
     memoryStore.orders[index] = { ...next, updatedAt: new Date().toISOString() };
+    memoryStore.orders[index].stateVersion = (memoryStore.orders[index].stateVersion || 0) + 1;
     return normalize(memoryStore.orders[index]);
   },
   async assign(orderNumber, riderId, actor) {
     const order = await this.get(orderNumber);
     if (!order) throw notFound('Order not found');
+    rejectCancellationPending(order);
     if (order.status === 'cancelled') throw badRequest('Cancelled orders cannot be assigned to a rider');
     if (order.fulfilmentMethod !== 'delivery') throw badRequest('Only delivery orders can be assigned to a rider');
     if (order.warehouse.stage !== 'ready_dispatch' || !order.warehouse.handedOverAt) {
@@ -148,18 +159,21 @@ export const riderRepository = {
     if (env.dbMode === 'mongodb') {
       updated = await Order.findOneAndUpdate(
         {
-          orderNumber,
-          fulfilmentMethod: 'delivery',
-          'warehouse.stage': 'ready_dispatch',
+           orderNumber,
+           fulfilmentMethod: 'delivery',
+           status: { $ne: 'cancellation_requested' },
+           'cancellation.status': { $ne: 'pending' },
+           'warehouse.stage': 'ready_dispatch',
           'warehouse.handedOverAt': { $exists: true, $ne: null },
           $or: [{ 'rider.riderId': '' }, { 'rider.riderId': null }, { rider: { $exists: false } }]
         },
-        { $set: { rider: assignment } },
+         { $set: { rider: assignment }, $inc: { stateVersion: 1 } },
         { new: true, runValidators: true }
       ).lean();
       if (!updated) {
         const existing = await Order.findOne({ orderNumber }).lean();
-        if (!existing) throw notFound('Order not found');
+      if (!existing) throw notFound('Order not found');
+        rejectCancellationPending(normalize(existing));
         if (existing.rider?.riderId) throw conflict('Order has already been claimed by another rider');
         throw badRequest('Order is not ready and handed over for dispatch');
       }
@@ -168,6 +182,8 @@ export const riderRepository = {
       const index = memoryStore.orders.findIndex((item) =>
         item.orderNumber === orderNumber &&
         item.fulfilmentMethod === 'delivery' &&
+        item.status !== 'cancellation_requested' &&
+        item.cancellation?.status !== 'pending' &&
         item.warehouse?.stage === 'ready_dispatch' &&
         item.warehouse?.handedOverAt &&
         !item.rider?.riderId
@@ -182,6 +198,7 @@ export const riderRepository = {
       memoryStore.orders[index] = {
         ...current,
         rider: assignment,
+        stateVersion: (current.stateVersion || 0) + 1,
         updatedAt: new Date().toISOString()
       };
       updated = normalize(memoryStore.orders[index]);
@@ -197,6 +214,7 @@ export const riderRepository = {
   async collect(orderNumber, riderId, bagIds, user, qrReference) {
     const order = await this.get(orderNumber);
     if (!order) throw notFound('Order not found');
+    rejectCancellationPending(order);
     if (order.status === 'cancelled') throw badRequest('Cancelled orders cannot be collected');
     if (order.rider?.riderId !== riderId) throw forbidden('This delivery is not assigned to you');
     if (order.rider.status !== 'assigned') throw badRequest('This delivery cannot be collected in its current state');
@@ -252,6 +270,7 @@ export const riderRepository = {
   async verifyQr(orderNumber, riderId, reference, user) {
     const order = await this.get(orderNumber);
     if (!order) throw notFound('Delivery not found');
+    rejectCancellationPending(order);
     if (order.rider?.riderId !== riderId) throw forbidden('This delivery is not assigned to you');
     if (order.rider.status !== 'assigned') throw badRequest('QR verification is only available before collection');
     const bag = (order.warehouse?.bags || []).find((item) => qrReferencesMatch(item.qrReference, reference));
@@ -296,6 +315,7 @@ export const riderRepository = {
   async deliver(orderNumber, riderId, submittedPin, user) {
     const order = await this.get(orderNumber);
     if (!order) throw notFound('Order not found');
+    rejectCancellationPending(order);
     if (order.rider?.riderId !== riderId) throw forbidden('This delivery is not assigned to you');
     if (order.status !== 'out_for_delivery' || order.rider.status !== 'collected') {
       throw badRequest('Delivery must be collected before confirmation');
@@ -322,6 +342,7 @@ export const riderRepository = {
   async reportIssue(orderNumber, riderId, input, user) {
     const order = await this.get(orderNumber);
     if (!order) throw notFound('Order not found');
+    rejectCancellationPending(order);
     if (order.rider?.riderId !== riderId) throw forbidden('This delivery is not assigned to you');
     if (['delivered', 'cancelled'].includes(order.status)) throw badRequest('Completed deliveries cannot receive new issues');
     const updated = await this.save(orderNumber, {

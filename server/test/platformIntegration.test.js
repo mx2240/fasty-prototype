@@ -274,13 +274,14 @@ describe('platform integration workflows', () => {
       body: { reason: 'changed_mind' }
     });
     assert.equal(pending.status, 200);
+    assert.equal(pending.payload.data.status, 'cancellation_requested');
     assert.equal(pending.payload.data.cancellation.status, 'pending');
 
     assert.equal((await request(`/warehouse/orders/${order.orderNumber}/pick/prd-plantain`, {
       method: 'POST',
       token: warehouse,
       body: { quantity: 1 }
-    })).status, 200);
+    })).status, 409);
     const rejected = await request(`/admin/orders/${order.orderNumber}/cancellation`, {
       method: 'POST',
       token: admin,

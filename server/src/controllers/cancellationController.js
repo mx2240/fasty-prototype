@@ -2,14 +2,19 @@ import { orderRepository } from '../repositories/orderRepository.js';
 import { warehouseRepository } from '../repositories/warehouseRepository.js';
 import { sendSuccess } from '../utils/ApiResponse.js';
 import { asyncHandler } from '../utils/asyncHandler.js';
-import { badRequest, notFound } from '../utils/ApiError.js';
+import { badRequest, conflict, notFound } from '../utils/ApiError.js';
 
 const finalize = async (order, actor, decisionNote = '') => {
   const now = new Date();
   const updated = await orderRepository.finalizeCancellationWithInventory({
     orderNumber: order.orderNumber,
     items: order.inventoryReservedAt ? order.items : [],
-    filter: { 'cancellation.status': 'pending' },
+    filter: {
+      status: 'cancellation_requested',
+      'cancellation.status': 'pending',
+      stateVersion: order.cancellation.requestVersion,
+      inventoryCommittedAt: null
+    },
     patch: {
       status: 'cancelled',
       inventoryReleasedAt: order.inventoryReservedAt ? now : order.inventoryReleasedAt,
@@ -19,7 +24,7 @@ const finalize = async (order, actor, decisionNote = '') => {
       'cancellation.decisionNote': decisionNote
     }
   });
-  if (!updated) throw badRequest('This order has no pending cancellation request');
+  if (!updated) throw conflict('The order changed and is no longer eligible for cancellation approval');
   await warehouseRepository.activity({
     orderNumber: order.orderNumber,
     type: 'cancellation_approved',
@@ -51,12 +56,20 @@ export const decide = asyncHandler(async (req, res) => {
       message: 'Cancellation approved and inventory released'
     });
   }
-  const updated = await orderRepository.update(orderNumber, {
-    'cancellation.status': 'rejected',
-    'cancellation.decidedBy': req.demoUser.id,
-    'cancellation.decidedAt': new Date(),
-    'cancellation.decisionNote': note
+  const updated = await orderRepository.rejectCancellationSnapshot({
+    orderNumber,
+    requestVersion: order.cancellation.requestVersion,
+    patch: {
+      status: order.cancellation.previousLifecycleState,
+      'warehouse.stage': order.cancellation.previousWarehouseStage,
+      'rider.status': order.cancellation.previousRiderStatus,
+      'cancellation.status': 'rejected',
+      'cancellation.decidedBy': req.demoUser.id,
+      'cancellation.decidedAt': new Date(),
+      'cancellation.decisionNote': note
+    }
   });
+  if (!updated) throw conflict('The order changed and the cancellation request is stale');
   await warehouseRepository.activity({
     orderNumber,
     type: 'cancellation_rejected',

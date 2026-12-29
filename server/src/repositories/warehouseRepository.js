@@ -74,6 +74,9 @@ const stageLabel = (stage) => ({
 }[stage] || stage);
 const rejectCancelled = (order) => {
   if (order.status === 'cancelled') throw badRequest('Cancelled orders cannot be processed');
+  if (order.cancellation?.status === 'pending' || order.status === 'cancellation_requested') {
+    throw conflict('Order operations are paused while cancellation is pending review');
+  }
 };
 const applyPatch = (record, patch) => {
   const next = { ...record };
@@ -121,11 +124,16 @@ export const warehouseRepository = {
 
   async save(orderNumber, patch) {
     if (env.dbMode === 'mongodb') {
-      return normalize(await Order.findOneAndUpdate({ orderNumber }, { $set: patch }, { new: true, runValidators: true }).lean());
+      return normalize(await Order.findOneAndUpdate(
+        { orderNumber },
+        { $set: patch, $inc: { stateVersion: 1 } },
+        { new: true, runValidators: true }
+      ).lean());
     }
     const index = memoryStore.orders.findIndex((order) => order.orderNumber === orderNumber);
     if (index < 0) return null;
     memoryStore.orders[index] = { ...applyPatch(memoryStore.orders[index], patch), updatedAt: now() };
+    memoryStore.orders[index].stateVersion = (memoryStore.orders[index].stateVersion || 0) + 1;
     return normalize(memoryStore.orders[index]);
   },
 
@@ -405,7 +413,8 @@ export const warehouseRepository = {
             'warehouse.pickupPinUsedAt': verifiedAt,
             'warehouse.pickupPin': '',
             inventoryCommittedAt: verifiedAt
-          }
+          },
+          $inc: { stateVersion: 1 }
         },
         { new: true, runValidators: true }
       ).lean();
@@ -478,6 +487,7 @@ export const warehouseRepository = {
     };
     record.status = 'delivered';
     record.inventoryCommittedAt = verifiedAtIso;
+    record.stateVersion = (record.stateVersion || 0) + 1;
     record.updatedAt = verifiedAtIso;
     const shouldCommitInventory = !current.inventoryCommittedAt && Boolean(current.inventoryReservedAt);
     const updated = normalize(record);

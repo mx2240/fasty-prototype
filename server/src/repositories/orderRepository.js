@@ -61,7 +61,7 @@ export const orderRepository = {
     if (env.dbMode === 'mongodb') {
       const updated = await Order.findOneAndUpdate(
         { orderNumber: id },
-        { $set: patch },
+        { $set: patch, $inc: { stateVersion: 1 } },
         { new: true, runValidators: true }
       ).lean();
       if (!updated) throw notFound('Order not found');
@@ -78,7 +78,97 @@ export const orderRepository = {
        });
        target[parts.at(-1)] = value;
      }
-     return normalize(record);
+      record.stateVersion = (record.stateVersion || 0) + 1;
+      return normalize(record);
+   },
+
+  async requestCancellationSnapshot({ orderNumber, requestedBy, requestedAt, reason, note }) {
+    if (env.dbMode === 'mongodb') {
+      const current = await Order.findOne({ orderNumber }).lean();
+      if (!current) throw notFound('Order not found');
+      const requestVersion = (current.stateVersion || 0) + 1;
+      const updated = await Order.findOneAndUpdate(
+        {
+          orderNumber,
+          status: { $in: ['placed', 'confirmed', 'packing'] },
+          'cancellation.status': { $nin: ['pending', 'approved'] },
+          stateVersion: current.stateVersion || 0
+        },
+        {
+          $set: {
+            status: 'cancellation_requested',
+            'cancellation.status': 'pending',
+            'cancellation.reason': reason,
+            'cancellation.note': note,
+            'cancellation.requestedBy': requestedBy,
+            'cancellation.requestedAt': requestedAt,
+            'cancellation.previousLifecycleState': current.status,
+            'cancellation.previousWarehouseStage': current.warehouse?.stage || 'new',
+            'cancellation.previousRiderStatus': current.rider?.status || '',
+            'cancellation.requestVersion': requestVersion
+          },
+          $inc: { stateVersion: 1 }
+        },
+        { new: true, runValidators: true }
+      ).lean();
+      return updated ? normalize(updated) : null;
+    }
+
+    const record = memoryStore.orders.find((item) => item.orderNumber === orderNumber);
+    if (!record) throw notFound('Order not found');
+    if (!['placed', 'confirmed', 'packing'].includes(record.status)
+      || ['pending', 'approved'].includes(record.cancellation?.status)) return null;
+    const previousLifecycleState = record.status;
+    const requestVersion = (record.stateVersion || 0) + 1;
+    record.status = 'cancellation_requested';
+    record.cancellation = {
+      ...(record.cancellation || {}),
+      status: 'pending',
+      reason,
+      note,
+      requestedBy,
+      requestedAt,
+      previousLifecycleState,
+      previousWarehouseStage: record.warehouse?.stage || 'new',
+      previousRiderStatus: record.rider?.status || '',
+      requestVersion
+    };
+    record.stateVersion = requestVersion;
+    record.updatedAt = new Date().toISOString();
+    return normalize(record);
+  },
+
+  async rejectCancellationSnapshot({ orderNumber, requestVersion, patch }) {
+    if (env.dbMode === 'mongodb') {
+      const updated = await Order.findOneAndUpdate(
+        {
+          orderNumber,
+          status: 'cancellation_requested',
+          'cancellation.status': 'pending',
+          stateVersion: requestVersion
+        },
+        { $set: patch, $inc: { stateVersion: 1 } },
+        { new: true, runValidators: true }
+      ).lean();
+      return updated ? normalize(updated) : null;
+    }
+    const record = memoryStore.orders.find((item) => item.orderNumber === orderNumber);
+    if (!record
+      || record.status !== 'cancellation_requested'
+      || record.cancellation?.status !== 'pending'
+      || record.stateVersion !== requestVersion) return null;
+    for (const [key, value] of Object.entries(patch)) {
+      const parts = key.split('.');
+      let target = record;
+      parts.slice(0, -1).forEach((part) => {
+        target[part] = { ...(target[part] || {}) };
+        target = target[part];
+      });
+      target[parts.at(-1)] = value;
+    }
+    record.stateVersion += 1;
+    record.updatedAt = new Date().toISOString();
+    return normalize(record);
   },
 
   /**
@@ -93,8 +183,27 @@ export const orderRepository = {
     patch = {}
   }) {
     if (env.dbMode !== 'mongodb') {
-      await inventoryRepository.release(items);
-      return this.update(orderNumber, patch);
+      const record = memoryStore.orders.find((item) => item.orderNumber === orderNumber);
+      if (!record) return null;
+      const matches = Object.entries(filter).every(([key, expected]) => {
+        const actual = key.split('.').reduce((value, part) => value?.[part], record);
+        if (expected && typeof expected === 'object' && '$in' in expected) {
+          return expected.$in.includes(actual);
+        }
+        return actual === expected || (expected === null && actual === undefined);
+      });
+      if (!matches || record.inventoryReleasedAt) return null;
+      const before = JSON.parse(JSON.stringify(record));
+      // Claim the decision before the first await so concurrent memory-mode
+      // approvals cannot both release the same reservation.
+      record.cancellation = { ...(record.cancellation || {}), status: 'approving' };
+      try {
+        await inventoryRepository.release(items, { strict: true });
+        return await this.update(orderNumber, patch);
+      } catch (error) {
+        Object.assign(record, before);
+        throw error;
+      }
     }
 
     const session = await mongoose.startSession();

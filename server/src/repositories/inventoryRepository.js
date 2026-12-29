@@ -71,7 +71,11 @@ export const inventoryRepository = {
         }
       } else {
         const product = findProductRecord(item.productId);
-        if (product) product.reserved = Math.max(0, toNumber(product.reserved, 0) - quantity);
+        if (!product || toNumber(product.reserved, 0) < quantity) {
+          if (strict) throw badRequest(`Unable to release inventory for ${item.name || item.productId}`);
+          continue;
+        }
+        product.reserved -= quantity;
       }
     }
   },

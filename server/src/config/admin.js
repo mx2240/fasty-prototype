@@ -3,6 +3,7 @@ export const ORDER_STATUSES = [
   'confirmed',
   'packing',
   'out_for_delivery',
+  'cancellation_requested',
   'delivered',
   'cancelled'
 ];
@@ -15,6 +16,7 @@ export const ORDER_STATUS_TRANSITIONS = {
   placed: ['confirmed', 'cancelled'],
   confirmed: ['packing', 'cancelled'],
   packing: ['out_for_delivery', 'cancelled'],
+  cancellation_requested: [],
   out_for_delivery: ['delivered', 'cancelled'],
   delivered: [],
   cancelled: []
