@@ -17,7 +17,14 @@ async function request(path, { method = 'GET', body, token, idempotencyKey } = {
     headers,
     body: body === undefined ? undefined : JSON.stringify(body)
   });
-  return { status: response.status, payload: await response.json(), text: await response.clone().text() };
+  const text = await response.text();
+  let payload;
+  try {
+    payload = text ? JSON.parse(text) : null;
+  } catch {
+    payload = null;
+  }
+  return { status: response.status, payload, text, headers: response.headers };
 }
 
 async function demoLogin(email) {
