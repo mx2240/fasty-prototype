@@ -89,7 +89,7 @@ describe('MongoDB Stage 3.6B cross-role parity', () => {
         items: [{ productId, quantity: 1 }]
       }
     });
-    assert.equal(checkout.status, 201);
+    assert.equal(checkout.status, 201, JSON.stringify(checkout.payload));
     const orderNumber = checkout.payload.data.orderNumber;
     assert.equal(checkout.payload.data.status, 'payment_pending');
 
@@ -232,7 +232,7 @@ describe('MongoDB Stage 3.6B cross-role parity', () => {
     const checkout = await request('/orders/prepaid', {
       method: 'POST', token: customerToken, idempotencyKey: 'mongo-failure-checkout-001', body: base
     });
-    assert.equal(checkout.status, 201);
+    assert.equal(checkout.status, 201, JSON.stringify(checkout.payload));
     const replay = await request('/orders/prepaid', {
       method: 'POST', token: customerToken, idempotencyKey: 'mongo-failure-checkout-001', body: base
     });
@@ -302,7 +302,7 @@ describe('MongoDB Stage 3.6B cross-role parity', () => {
           paymentMethod: 'momo_mtn_simulated', items: [{ productId, quantity: 1 }]
         }
       });
-      assert.equal(result.status, 201);
+      assert.equal(result.status, 201, JSON.stringify(result.payload));
       if (outcome) {
         await request(`/orders/${result.payload.data.orderNumber}/payment`, {
           method: 'POST', token: customerToken,
