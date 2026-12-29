@@ -157,11 +157,19 @@ orderSchema.index(
 );
 orderSchema.index(
   { 'warehouse.bags.bagId': 1 },
-  { unique: true, partialFilterExpression: { 'warehouse.bags.bagId': { $exists: true, $ne: '' } }, name: 'unique_delivery_bag_id' }
+  {
+    unique: true,
+    partialFilterExpression: { 'warehouse.bags.bagId': { $type: 'string', $gt: '' } },
+    name: 'unique_delivery_bag_id'
+  }
 );
 orderSchema.index(
   { 'warehouse.bags.qrReference': 1 },
-  { unique: true, partialFilterExpression: { 'warehouse.bags.qrReference': { $exists: true, $ne: '' } }, name: 'unique_delivery_bag_qr_reference' }
+  {
+    unique: true,
+    partialFilterExpression: { 'warehouse.bags.qrReference': { $type: 'string', $gt: '' } },
+    name: 'unique_delivery_bag_qr_reference'
+  }
 );
 
 export const Order = mongoose.model('Order', orderSchema);

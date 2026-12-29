@@ -28,14 +28,20 @@ const indexDefinitions = [
     label: 'delivery-bag QR reference',
     key: { 'warehouse.bags.qrReference': 1 },
     unique: true,
-    name: 'unique_delivery_bag_qr_reference'
+    name: 'unique_delivery_bag_qr_reference',
+    partialFilterExpression: {
+      'warehouse.bags.qrReference': { $type: 'string', $gt: '' }
+    }
   },
   {
     model: Order,
     label: 'delivery-bag ID',
     key: { 'warehouse.bags.bagId': 1 },
     unique: true,
-    name: 'unique_delivery_bag_id'
+    name: 'unique_delivery_bag_id',
+    partialFilterExpression: {
+      'warehouse.bags.bagId': { $type: 'string', $gt: '' }
+    }
   },
   {
     model: Order,
@@ -47,21 +53,33 @@ const indexDefinitions = [
   { model: Order, label: 'order number', key: { orderNumber: 1 }, unique: true }
 ];
 
-function databaseNameFromUri(uri) {
-  let parsed;
+export function databaseNameFromUri(uri) {
+  if (!/^mongodb(?:\+srv)?:\/\//.test(uri)) {
+    throw new Error('MONGODB_TEST_URI must use mongodb:// or mongodb+srv://.');
+  }
+
+  let client;
   try {
-    parsed = new URL(uri);
+    // MongoClient uses the MongoDB driver's parser, which supports standard
+    // connection strings with multiple comma-separated hosts.
+    client = new mongoose.mongo.MongoClient(uri);
   } catch {
     throw new Error('MONGODB_TEST_URI must be a valid MongoDB URI.');
   }
 
-  if (!['mongodb:', 'mongodb+srv:'].includes(parsed.protocol)) {
-    throw new Error('MONGODB_TEST_URI must use mongodb:// or mongodb+srv://.');
+  if (!client.options.credentials) {
+    throw new Error('MONGODB_TEST_URI must include MongoDB credentials.');
+  }
+
+  const pathMatch = uri.match(/^mongodb(?:\+srv)?:\/\/[^/?#]*(?:\/([^?#]*))?(?:[?#]|$)/);
+  const encodedDatabaseName = pathMatch?.[1];
+  if (!encodedDatabaseName) {
+    throw new Error('MONGODB_TEST_URI must include a database name.');
   }
 
   let databaseName;
   try {
-    databaseName = decodeURIComponent(parsed.pathname.replace(/^\/+/, ''));
+    databaseName = decodeURIComponent(encodedDatabaseName);
   } catch {
     throw new Error('MONGODB_TEST_URI contains an invalid database path.');
   }
@@ -71,12 +89,87 @@ function databaseNameFromUri(uri) {
       'MONGODB_TEST_URI must target only fasty_integration_test or fasty-integration-test.'
     );
   }
+  client.close().catch(() => {});
   return databaseName;
 }
 
-function safeConnectionError(error) {
-  const code = error?.code ? ` (${String(error.code)})` : '';
-  return `MongoDB integration connection failed${code}. Check the isolated test database and network access.`;
+function sanitizeDiagnosticText(value, uri) {
+  let text = String(value ?? '');
+  const sensitiveValues = [uri];
+  const authority = uri.match(/^mongodb(?:\+srv)?:\/\/([^/?#]*)/);
+  const userInfo = authority?.[1]?.match(/^(.*)@/)?.[1];
+  if (userInfo) {
+    sensitiveValues.push(userInfo);
+    try {
+      sensitiveValues.push(decodeURIComponent(userInfo));
+    } catch {
+      // The MongoDB driver will report malformed credentials separately.
+    }
+  }
+
+  for (const valueToRedact of sensitiveValues) {
+    if (valueToRedact) {
+      text = text.split(valueToRedact).join('[redacted]');
+    }
+  }
+
+  return text.replace(/mongodb(?:\+srv)?:\/\/\S+/gi, '[redacted MongoDB URI]');
+}
+
+function failureCategory(error) {
+  const code = Number(error?.code);
+  const codeName = String(error?.codeName || '').toLowerCase();
+  const name = String(error?.name || '').toLowerCase();
+  const message = String(error?.message || '').toLowerCase();
+
+  if (code === 67 || codeName.includes('index')) return 'database/index setup';
+  if (code === 13 || codeName.includes('unauthorized')) return 'database authorization';
+  if (code === 18 || codeName.includes('authentication')) return 'authentication';
+  if (/certificate|tls|ssl/.test(`${name} ${message}`)) return 'TLS';
+  if (/enotfound|name or service not known|getaddrinfo/.test(message)) return 'DNS';
+  if (/econnrefused|ehostunreach|etimedout|network is unreachable/.test(message)) return 'TCP';
+  if (name.includes('serverselection')) return 'server selection';
+  return 'unknown';
+}
+
+function nestedErrorDetails(error, uri) {
+  const details = [];
+  if (error?.cause) {
+    details.push(
+      `cause=${error.cause.name || 'Error'}: ${sanitizeDiagnosticText(error.cause.message, uri)}`
+    );
+  }
+  if (error?.reason?.type) {
+    details.push(`reasonType=${sanitizeDiagnosticText(error.reason.type, uri)}`);
+  }
+  if (error?.reason?.servers instanceof Map) {
+    for (const [address, server] of error.reason.servers) {
+      const nested = server.error;
+      details.push(
+        `server=${sanitizeDiagnosticText(address, uri)}`
+        + (nested
+          ? ` error=${nested.name || 'Error'}: ${sanitizeDiagnosticText(nested.message, uri)}`
+          : '')
+      );
+    }
+  }
+  return details;
+}
+
+function safeConnectionError(error, uri) {
+  const code = Number.isInteger(Number(error?.code)) ? Number(error.code) : 'none';
+  const codeName = error?.codeName ? sanitizeDiagnosticText(error.codeName, uri) : 'none';
+  const message = sanitizeDiagnosticText(error?.message || 'No error message', uri);
+  const nested = nestedErrorDetails(error, uri);
+  const details = [
+    `category=${failureCategory(error)}`,
+    `name=${error?.name || 'Error'}`,
+    `code=${code}`,
+    `codeName=${codeName}`,
+    `message=${message}`,
+    ...nested
+  ];
+  return `MongoDB integration connection failed: ${details.join('; ')}`;
 }
 
 function sameKey(left, right) {
@@ -86,7 +179,9 @@ function sameKey(left, right) {
 function indexMatches(actual, expected) {
   return sameKey(actual.key, expected.key)
     && Boolean(actual.unique) === Boolean(expected.unique)
-    && (!expected.name || actual.name === expected.name);
+    && (!expected.name || actual.name === expected.name)
+    && (!expected.partialFilterExpression
+      || sameKey(actual.partialFilterExpression, expected.partialFilterExpression));
 }
 
 async function ensureAndVerifyIndexes() {
@@ -188,7 +283,7 @@ export async function createMongoIntegrationContext() {
       || error?.message?.startsWith('MongoDB integration connection selected')) {
       throw error;
     }
-    throw new Error(safeConnectionError(error));
+    throw new Error(safeConnectionError(error, uri));
   }
 }
 
