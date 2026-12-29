@@ -260,6 +260,67 @@ describe('MongoDB POST /api/v1/orders/prepaid integration', () => {
     }), 2);
   });
 
+  it('canonicalizes ID, slug and ObjectId aliases before merging and enforcing quantity 20', async () => {
+    const customer = await createCustomer('canonical-success');
+    const aliasCustomer = await createCustomer('canonical-alias-success');
+    const adminToken = await createAdminToken();
+    const product = await createProduct('canonical', { stock: 50, priceGhs: 10 });
+    const promotion = await createPromotion(adminToken, { code: `CANON${randomUUID().slice(0, 6).toUpperCase()}`, usageLimit: 5, value: 5 });
+
+    const sameId = await checkout(customer.token, prepaidBody([
+      { product, quantity: 10 },
+      { product, quantity: 10 }
+    ], { promoCode: promotion.code }), unique('canonical-same-id'));
+    assert.equal(sameId.status, 201, sameId.text);
+    createdOrderNumbers.add(sameId.payload.data.orderNumber);
+    assert.equal(sameId.payload.data.items.length, 1);
+    assert.equal(sameId.payload.data.items[0].productId, product._id.toString());
+    assert.equal(sameId.payload.data.items[0].quantity, 20);
+
+    const aliasBody = prepaidBody([], { promoCode: promotion.code });
+    aliasBody.items = [
+      { productId: product._id.toString(), quantity: 10 },
+      { productId: product.slug, quantity: 10 }
+    ];
+    const alias = await checkout(aliasCustomer.token, aliasBody, unique('canonical-objectid-slug'));
+    assert.equal(alias.status, 201, alias.text);
+    createdOrderNumbers.add(alias.payload.data.orderNumber);
+    assert.equal(alias.payload.data.items.length, 1);
+    assert.equal(alias.payload.data.items[0].productId, product._id.toString());
+    assert.equal(alias.payload.data.items[0].quantity, 20);
+
+    assert.equal((await Product.findById(product._id).lean()).reserved, 40);
+    assert.equal((await Promotion.findOne({ code: promotion.code }).lean()).usageCount, 2);
+  });
+
+  it('rejects 21 combined canonical units with no MongoDB inventory or promotion changes', async () => {
+    const customer = await createCustomer('canonical-reject');
+    const adminToken = await createAdminToken();
+    const product = await createProduct('canonical-reject', { stock: 50, priceGhs: 10 });
+    const promotion = await createPromotion(adminToken, { code: `CANONX${randomUUID().slice(0, 6).toUpperCase()}`, usageLimit: 5, value: 5 });
+
+    for (const [label, items] of [
+      ['same-id', [
+        { productId: product._id.toString(), quantity: 10 },
+        { productId: product._id.toString(), quantity: 11 }
+      ]],
+      ['objectid-slug', [
+        { productId: product._id.toString(), quantity: 10 },
+        { productId: product.slug, quantity: 11 }
+      ]]
+    ]) {
+      const body = prepaidBody([], { promoCode: promotion.code });
+      body.items = items;
+      const result = await checkout(customer.token, body, unique(`canonical-reject-${label}`));
+      assert.equal(result.status, 400, result.text);
+      assert.match(result.payload.error.message, /Maximum 20 units/i);
+      assert.equal((await Product.findById(product._id).lean()).reserved, 0);
+      assert.equal((await Promotion.findOne({ code: promotion.code }).lean()).usageCount, 0);
+      assert.equal(await Order.countDocuments({ customerId: customer.user.id }), 0);
+      assert.equal(await CheckoutIdempotency.countDocuments({ customerId: customer.user.id }), 0);
+    }
+  });
+
   it('enforces stock and promotion usage limits atomically under competing checkouts', async () => {
     const customerA = await createCustomer('compete-a');
     const customerB = await createCustomer('compete-b');

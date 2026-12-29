@@ -4,7 +4,7 @@ import { orderRepository } from '../repositories/orderRepository.js';
 import { inventoryRepository } from '../repositories/inventoryRepository.js';
 import { promotionRepository } from '../repositories/promotionRepository.js';
 import { checkoutIdempotencyRepository } from '../repositories/checkoutIdempotencyRepository.js';
-import { hashCheckoutRequest, priceOrder } from './orderPricing.js';
+import { hashCheckoutRequest, priceOrder, resolveOrderItems } from './orderPricing.js';
 import { badRequest, conflict, forbidden } from '../utils/ApiError.js';
 
 export const MAX_ORDER_NUMBER_ATTEMPTS = 5;
@@ -132,8 +132,10 @@ async function createLegacyOrder({ input, user = null, generateOrderNumber: gene
   for (let attempt = 1; attempt <= MAX_ORDER_NUMBER_ATTEMPTS; attempt += 1) {
     try {
       return await runInTransaction(async () => {
+        const resolvedItems = await resolveOrderItems(input.items);
         const priced = await priceOrder({
           items: input.items,
+          resolvedItems,
           fulfilmentMethod: input.fulfilmentMethod,
           promoCode: input.promoCode
         });
@@ -190,7 +192,6 @@ async function createPrepaidOrder({
 
   const customerId = customer.id;
   const customerFields = resolveCustomerFields(customer, request);
-  const { hash: requestPayloadHash, version: requestHashVersion } = hashCheckoutRequest(request);
 
   for (let attempt = 1; attempt <= MAX_ORDER_NUMBER_ATTEMPTS; attempt += 1) {
     try {
@@ -200,14 +201,25 @@ async function createPrepaidOrder({
           key
         );
         if (existing) {
+          const resolvedItems = await resolveOrderItems(request.items);
+          const { hash: requestPayloadHash, version: requestHashVersion } = await hashCheckoutRequest(
+            request,
+            { resolvedItems }
+          );
           return replayCheckout(existing, requestPayloadHash, requestHashVersion);
         }
 
+        const resolvedItems = await resolveOrderItems(request.items);
         const priced = await priceOrder({
           items: request.items,
+          resolvedItems,
           fulfilmentMethod: request.fulfilmentMethod,
           promoCode: request.promoCode
         });
+        const { hash: requestPayloadHash, version: requestHashVersion } = await hashCheckoutRequest(
+          request,
+          { resolvedItems }
+        );
         const orderNumber = nextOrderNumber(generator);
         if (await orderRepository.findByOrderNumber(orderNumber)) {
           throw duplicateOrderNumberError(orderNumber);
@@ -251,6 +263,11 @@ async function createPrepaidOrder({
           key
         );
         if (existing) {
+          const resolvedItems = await resolveOrderItems(request.items);
+          const { hash: requestPayloadHash, version: requestHashVersion } = await hashCheckoutRequest(
+            request,
+            { resolvedItems }
+          );
           return replayCheckout(existing, requestPayloadHash, requestHashVersion);
         }
         throw error;
@@ -269,6 +286,7 @@ export {
   canonicalizeCheckoutRequest,
   hashCheckoutRequest,
   normalizeOrderItems,
+  resolveOrderItems,
   priceOrder,
   resolvePromotionForOrder
 } from './orderPricing.js';

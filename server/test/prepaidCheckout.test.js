@@ -5,6 +5,7 @@ import { memoryStore } from '../src/repositories/memoryStore.js';
 import { orderRepository } from '../src/repositories/orderRepository.js';
 import { promotionRepository } from '../src/repositories/promotionRepository.js';
 import { orderCheckoutService, MAX_ORDER_NUMBER_ATTEMPTS } from '../src/services/orderCheckoutService.js';
+import { runInTransaction } from '../src/repositories/transaction.js';
 import { CheckoutIdempotency } from '../src/models/CheckoutIdempotency.js';
 import { Promotion } from '../src/models/Promotion.js';
 
@@ -266,19 +267,64 @@ describe('prepaid checkout creation, canonical hashing and idempotency', () => {
     assert.equal(product('prd-rice').reserved, reservedRice + 1);
   });
 
-  it('rejects duplicate lines whose combined quantity exceeds the per-product cap before changes', async () => {
-    const customer = await registerCustomer('limit');
-    const result = await checkout(customer.token, prepaidBody({
+  it('canonicalizes ID and slug aliases and succeeds for exactly 20 combined units', async () => {
+    const customer = await registerCustomer('limit-success');
+    const admin = await demoLogin('admin.demo@fasty.example');
+    await createPromotion(admin, { code: 'CANON20', usageLimit: 5, value: 5 });
+
+    const sameId = await checkout(customer.token, prepaidBody({
       items: [
-        { productId: 'prd-plantain', quantity: 15 },
+        { productId: 'prd-plantain', quantity: 10 },
         { productId: 'prd-plantain', quantity: 10 }
       ]
-    }), 'limit-key-001');
-    assert.equal(result.status, 400);
-    assert.match(result.payload.error.message, /Maximum 20 units/i);
-    assert.equal(memoryStore.orders.length, 0);
-    assert.equal(memoryStore.checkoutIdempotency.length, 0);
-    assert.equal(product('prd-plantain').reserved || 0, 0);
+    }), 'limit-success-same-id');
+    assert.equal(sameId.status, 201, JSON.stringify(sameId.payload));
+    assert.equal(sameId.payload.data.items.length, 1);
+    assert.equal(sameId.payload.data.items[0].productId, 'prd-plantain');
+    assert.equal(sameId.payload.data.items[0].quantity, 20);
+    assert.equal(product('prd-plantain').reserved, 20);
+
+    const aliasCustomer = await registerCustomer('limit-alias');
+    const alias = await checkout(aliasCustomer.token, prepaidBody({
+      promoCode: 'CANON20',
+      items: [
+        { productId: 'prd-plantain', quantity: 10 },
+        { productId: 'ripe-plantain', quantity: 10 }
+      ]
+    }), 'limit-success-alias');
+    assert.equal(alias.status, 201, JSON.stringify(alias.payload));
+    assert.equal(alias.payload.data.items.length, 1);
+    assert.equal(alias.payload.data.items[0].productId, 'prd-plantain');
+    assert.equal(alias.payload.data.items[0].quantity, 20);
+    assert.equal(memoryStore.promotions.find((item) => item.code === 'CANON20').usageCount, 1);
+  });
+
+  it('rejects duplicate ID and alias lines at 21 units before any changes', async () => {
+    const customer = await registerCustomer('limit');
+    const admin = await demoLogin('admin.demo@fasty.example');
+    await createPromotion(admin, { code: 'CANON21', usageLimit: 5, value: 5 });
+
+    for (const [key, items] of [
+      ['limit-key-id-21', [
+        { productId: 'prd-plantain', quantity: 10 },
+        { productId: 'prd-plantain', quantity: 11 }
+      ]],
+      ['limit-key-alias-21', [
+        { productId: 'prd-plantain', quantity: 10 },
+        { productId: 'ripe-plantain', quantity: 11 }
+      ]]
+    ]) {
+      const result = await checkout(customer.token, prepaidBody({
+        promoCode: 'CANON21',
+        items
+      }), key);
+      assert.equal(result.status, 400);
+      assert.match(result.payload.error.message, /Maximum 20 units/i);
+      assert.equal(memoryStore.orders.length, 0);
+      assert.equal(memoryStore.checkoutIdempotency.length, 0);
+      assert.equal(product('prd-plantain').reserved || 0, 0);
+      assert.equal(memoryStore.promotions.find((item) => item.code === 'CANON21').usageCount, 0);
+    }
   });
 });
 
@@ -311,6 +357,43 @@ describe('prepaid checkout transactions, concurrency and retries', () => {
     assert.equal(retried.status, 201);
     assert.equal(product('prd-tomatoes').reserved, 2);
     assert.equal(memoryStore.checkoutIdempotency.length, 2);
+  });
+
+  it('returns a deterministic 409 for memory transaction conflicts and leaves checkout side effects rolled back', async () => {
+    const customer = await registerCustomer('memory-conflict');
+    const originalCreate = orderRepository.create;
+    const gate = {};
+    gate.started = new Promise((resolve) => { gate.resolveStarted = resolve; });
+    gate.release = new Promise((resolve) => { gate.resolveRelease = resolve; });
+
+    orderRepository.create = async function (order) {
+      gate.resolveStarted();
+      await gate.release;
+      return originalCreate.call(this, order);
+    };
+
+    let conflictRequest;
+    try {
+      conflictRequest = checkout(
+        customer.token,
+        prepaidBody({ promoCode: '', items: [{ productId: 'prd-plantain', quantity: 2 }] }),
+        'memory-conflict-key-001'
+      );
+      await gate.started;
+      memoryStore.orders.push({ id: 'outside-conflict', orderNumber: 'outside-conflict' });
+      gate.resolveRelease();
+      const result = await conflictRequest;
+      assert.equal(result.status, 409);
+      assert.match(result.payload.error.message, /changed concurrently/i);
+    } finally {
+      orderRepository.create = originalCreate;
+    }
+
+    assert.equal(memoryStore.orders.some((item) => item.orderNumber?.startsWith('FST-')), false);
+    assert.equal(memoryStore.orders.some((item) => item.id === 'outside-conflict'), true);
+    assert.equal(memoryStore.checkoutIdempotency.length, 0);
+    assert.equal(memoryStore.paymentAttempts.length, 0);
+    assert.equal(product('prd-plantain').reserved || 0, 0);
   });
 
   it('rolls back reservations, orders and idempotency when promotion usage update fails', async () => {

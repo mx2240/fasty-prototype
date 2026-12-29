@@ -14,36 +14,60 @@ export function normalizePromoCode(code) {
 }
 
 /**
- * Merges duplicate product lines, rejects quantities beyond the per-product
- * cap, and returns a deterministic order suitable for hashing and pricing.
+ * Resolves product identifiers to canonical products before merging duplicate
+ * lines. Both ID and slug aliases therefore contribute to one 20-unit limit.
  */
-export function normalizeOrderItems(items = []) {
-  const quantities = new Map();
+export async function resolveOrderItems(items = []) {
+  const aggregated = new Map();
   for (const item of items) {
-    const productId = String(item.productId ?? '').trim();
+    const requestedId = String(item.productId ?? '').trim();
     const quantity = Number(item.quantity);
-    const next = (quantities.get(productId) || 0) + quantity;
+    const product = await catalogRepository.findById(requestedId);
+    if (!product) throw badRequest(`Product not found: ${requestedId}`);
+
+    const productId = String(product.id);
+    const next = (aggregated.get(productId)?.quantity || 0) + quantity;
     if (next > CHECKOUT_CONFIG.maxQuantityPerItem) {
       throw badRequest(
         `Maximum ${CHECKOUT_CONFIG.maxQuantityPerItem} units allowed per product`,
         [{ path: 'body.items', message: `Too many units requested for ${productId}` }]
       );
     }
-    quantities.set(productId, next);
+    aggregated.set(productId, { productId, quantity: next, product });
   }
-  return [...quantities.entries()]
-    .map(([productId, quantity]) => ({ productId, quantity }))
-    .sort((left, right) => (left.productId < right.productId ? -1 : left.productId > right.productId ? 1 : 0));
+
+  return [...aggregated.values()].sort((left, right) =>
+    left.productId < right.productId ? -1 : left.productId > right.productId ? 1 : 0
+  );
 }
 
 /**
- * Canonical representation of the public checkout request. Client-supplied
- * prices, totals, demo tokens and idempotency metadata are intentionally
- * excluded. Effective delivery fields are normalized for pickup.
+ * Public canonical line representation: one line per canonical product.
  */
-export function canonicalizeCheckoutRequest(input = {}) {
+export async function normalizeOrderItems(items = []) {
+  const resolved = await resolveOrderItems(items);
+  return resolved.map(({ productId, quantity }) => ({ productId, quantity }));
+}
+
+function canonicalItemLines(resolvedItems) {
+  return resolvedItems
+    .map(({ productId, quantity }) => ({ productId: String(productId), quantity: Number(quantity) }))
+    .sort((left, right) =>
+      left.productId < right.productId ? -1 : left.productId > right.productId ? 1 : 0
+    );
+}
+
+/**
+ * Canonical representation of the public checkout request. The item list is
+ * resolved to canonical product IDs before it is used for hashing.
+ */
+export async function canonicalizeCheckoutRequest(input = {}, resolvedItems = null) {
   const fulfilmentMethod = input.fulfilmentMethod;
   const isDelivery = fulfilmentMethod === 'delivery';
+  const items = resolvedItems
+    ? canonicalItemLines(resolvedItems)
+    : await normalizeOrderItems(input.items);
+
   return {
     customerName: String(input.customerName ?? '').trim(),
     customerPhone: String(input.customerPhone ?? '').trim(),
@@ -53,12 +77,15 @@ export function canonicalizeCheckoutRequest(input = {}) {
     notes: String(input.notes ?? '').trim(),
     paymentMethod: input.paymentMethod,
     promoCode: normalizePromoCode(input.promoCode),
-    items: normalizeOrderItems(input.items)
+    items
   };
 }
 
-export function hashCheckoutRequest(input, { version = CHECKOUT_REQUEST_HASH_VERSION } = {}) {
-  const canonical = canonicalizeCheckoutRequest(input);
+export async function hashCheckoutRequest(
+  input,
+  { version = CHECKOUT_REQUEST_HASH_VERSION, resolvedItems = null } = {}
+) {
+  const canonical = await canonicalizeCheckoutRequest(input, resolvedItems);
   const hash = createHash('sha256')
     .update(JSON.stringify({ version, request: canonical }))
     .digest('hex');
@@ -127,17 +154,17 @@ export async function resolvePromotionForOrder({ promoCode, items, subtotalGhs }
  */
 export async function priceOrder({
   items,
+  resolvedItems = null,
   fulfilmentMethod,
   promoCode,
   checkStock = true,
   requirePromo = false
 }) {
-  const normalizedItems = normalizeOrderItems(items);
-  const resolvedItems = [];
+  const resolved = resolvedItems ?? await resolveOrderItems(items);
+  const normalizedItems = resolved.map(({ productId, quantity }) => ({ productId, quantity }));
+  const pricedItems = [];
 
-  for (const { productId, quantity } of normalizedItems) {
-    const product = await catalogRepository.findById(productId);
-    if (!product) throw badRequest(`Product not found: ${productId}`);
+  for (const { productId, quantity, product } of resolved) {
     const stock = Number(product.stock || 0);
     const available = Math.max(0, stock - Number(product.reserved || 0));
     if (checkStock) {
@@ -149,8 +176,8 @@ export async function priceOrder({
       }
     }
     const unitPriceGhs = roundMoney(Number(product.priceGhs));
-    resolvedItems.push({
-      productId: product.id,
+    pricedItems.push({
+      productId,
       name: product.name,
       unit: product.unit,
       category: product.category || '',
@@ -163,14 +190,14 @@ export async function priceOrder({
   }
 
   const subtotalGhs = roundMoney(
-    resolvedItems.reduce((sum, item) => sum + item.lineTotalGhs, 0)
+    pricedItems.reduce((sum, item) => sum + item.lineTotalGhs, 0)
   );
   const deliveryFeeGhs = fulfilmentMethod === 'delivery'
     ? CHECKOUT_CONFIG.deliveryFeeGhs
     : CHECKOUT_CONFIG.pickupFeeGhs;
   const appliedPromotion = await resolvePromotionForOrder({
     promoCode,
-    items: resolvedItems,
+    items: pricedItems,
     subtotalGhs
   });
   if (requirePromo && !appliedPromotion) {
@@ -181,7 +208,7 @@ export async function priceOrder({
 
   return {
     normalizedItems,
-    items: resolvedItems,
+    items: pricedItems,
     subtotalGhs,
     deliveryFeeGhs,
     discountGhs,
