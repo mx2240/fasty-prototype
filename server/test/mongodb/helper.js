@@ -4,6 +4,7 @@ import { User } from '../../src/models/User.js';
 import { Product } from '../../src/models/Product.js';
 import { Order } from '../../src/models/Order.js';
 import { Promotion } from '../../src/models/Promotion.js';
+import { seedDatabaseIfMongo } from '../../src/config/seed.js';
 
 const APPROVED_DATABASE_NAMES = new Set(['fasty_integration_test', 'fasty-integration-test']);
 const TEST_COLLECTION_NAME = 'integration_test_records';
@@ -240,6 +241,7 @@ export async function createMongoIntegrationContext() {
       throw new Error('MongoDB integration connection selected an unexpected database.');
     }
     const indexes = await ensureAndVerifyIndexes();
+    await seedDatabaseIfMongo();
     const runId = `integration-${randomUUID()}`;
 
     async function reconnect() {
