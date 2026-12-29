@@ -193,10 +193,15 @@ describe('MongoDB Stage 3.6B cross-role parity', () => {
       method: 'POST', token: rider, body: { reference: bag.qrReference }
     })).status, 200);
 
-    assert.equal((await request(`/rider/deliveries/${orderNumber}/collect`, {
+    const wrongCollection = await request(`/rider/deliveries/${orderNumber}/collect`, {
       method: 'POST', token: rider,
       body: { bagIds: ['not-the-real-bag'] }
-    })).status, 409);
+    });
+    assert.equal(wrongCollection.status, 400, JSON.stringify(wrongCollection.payload));
+    assert.equal(
+      wrongCollection.payload.error.message,
+      'Bag verification failed: expected exactly the warehouse bag references'
+    );
 
     const collected = await request(`/rider/deliveries/${orderNumber}/collect`, {
       method: 'POST', token: rider, body: { bagIds: [bag.bagId] }
