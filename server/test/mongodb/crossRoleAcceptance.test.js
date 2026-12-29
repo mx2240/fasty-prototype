@@ -141,12 +141,28 @@ describe('MongoDB Stage 3.6B cross-role parity', () => {
       method: 'POST', token: warehouse,
       body: { productId, quantity: 1 }
     })).status, 200);
-    assert.equal((await request('/warehouse/qr/verify', {
-      method: 'POST', token: warehouse,
-      body: { orderNumber, reference: bag.qrReference }
-    })).status, 200);
     assert.equal((await request(`/warehouse/orders/${orderNumber}/bags/${bag.bagId}/pack`, { method: 'POST', token: warehouse })).status, 200);
     assert.equal((await request(`/warehouse/orders/${orderNumber}/ready`, { method: 'POST', token: warehouse })).status, 200);
+
+    const persistedBeforeWarehouseQr = await context.models.Order.findOne({ orderNumber })
+      .select('status warehouse.stage warehouse.bags.bagId warehouse.bags.status')
+      .lean();
+    assert.equal(persistedBeforeWarehouseQr.warehouse.stage, 'ready_dispatch');
+    assert.ok(persistedBeforeWarehouseQr.warehouse.bags.some((item) => item.bagId === bag.bagId && item.status === 'packed'));
+
+    const warehouseQr = await request('/warehouse/qr/verify', {
+      method: 'POST', token: warehouse,
+      body: { orderNumber, reference: bag.qrReference }
+    });
+    assert.equal(warehouseQr.status, 200, JSON.stringify({
+      response: warehouseQr.payload,
+      persistedState: {
+        status: persistedBeforeWarehouseQr.status,
+        warehouseStage: persistedBeforeWarehouseQr.warehouse.stage,
+        bags: persistedBeforeWarehouseQr.warehouse.bags.map(({ bagId, status }) => ({ bagId, status }))
+      }
+    }));
+
     assert.equal((await request(`/warehouse/orders/${orderNumber}/handover`, { method: 'POST', token: warehouse })).status, 200);
 
     const admin = await demoLogin('admin.demo@fasty.example');
@@ -154,8 +170,15 @@ describe('MongoDB Stage 3.6B cross-role parity', () => {
     assert.equal(adminOrder.status, 200);
     assert.equal(adminOrder.payload.data.payment.status, 'simulated_paid');
 
+    const seededRider = await context.models.User.findOne({
+      email: 'rider-two.demo@fasty.example', role: 'rider'
+    }).select('_id isActive').lean();
+    assert.ok(seededRider, 'Seeded second demo rider rider-two.demo@fasty.example must exist');
+    assert.equal(seededRider.isActive, true, 'Seeded demo rider must be active');
+    const riderId = seededRider._id.toString();
+
     const assignment = await request(`/admin/deliveries/${orderNumber}/assign`, {
-      method: 'POST', token: admin, body: { riderId: 'usr-rider' }
+      method: 'POST', token: admin, body: { riderId }
     });
     assert.equal(assignment.status, 200);
 
@@ -163,7 +186,7 @@ describe('MongoDB Stage 3.6B cross-role parity', () => {
     assert.equal(dashboard.status, 200);
     assert.ok(dashboard.payload.data.recentOrders.some((order) => order.orderNumber === orderNumber));
 
-    const rider = await demoLogin('rider.demo@fasty.example');
+    const rider = await demoLogin('rider-two.demo@fasty.example');
     assert.ok((await request('/rider/deliveries', { token: rider })).payload.data.some((item) => item.orderNumber === orderNumber));
 
     assert.equal((await request(`/rider/deliveries/${orderNumber}/verify-qr`, {
