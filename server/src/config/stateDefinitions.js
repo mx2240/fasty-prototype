@@ -79,9 +79,11 @@ export const ORDER_LIFECYCLE_TRANSITIONS = Object.freeze({
 });
 
 export const PAYMENT_STATE_TRANSITIONS = Object.freeze({
-  simulated_pending: Object.freeze(['simulated_paid', 'simulated_failed', 'verification_pending']),
-  simulated_paid: Object.freeze(['verification_pending', 'verified_success']),
-  simulated_failed: Object.freeze(['simulated_pending', 'verification_pending', 'verified_failure']),
+  simulated_pending: Object.freeze(['simulated_paid', 'simulated_failed']),
+  // Simulated outcomes are authoritative for simulated attempts. They must not
+  // be represented as externally verified outcomes.
+  simulated_paid: Object.freeze([]),
+  simulated_failed: Object.freeze([]),
   verification_pending: Object.freeze(['verified_success', 'verified_failure']),
   verified_success: Object.freeze(['refund_pending']),
   verified_failure: Object.freeze(['verification_pending']),

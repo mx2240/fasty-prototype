@@ -21,7 +21,8 @@ export async function apiRequest(path, { method = 'GET', body, demoToken, demoAc
       method,
       headers,
       body: body !== undefined ? JSON.stringify(body) : undefined,
-      signal
+      signal,
+      cache: 'no-store'
     });
   } catch (err) {
     if (err.name === 'AbortError') throw err;

@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { User } from '../../src/models/User.js';
 import { Product } from '../../src/models/Product.js';
 import { Order } from '../../src/models/Order.js';
+import { PaymentAttempt } from '../../src/models/PaymentAttempt.js';
 import { Promotion } from '../../src/models/Promotion.js';
 import { seedDatabaseIfMongo } from '../../src/config/seed.js';
 
@@ -51,7 +52,42 @@ const indexDefinitions = [
     unique: true,
     name: 'unique_active_pickup_pin'
   },
-  { model: Order, label: 'order number', key: { orderNumber: 1 }, unique: true }
+  { model: Order, label: 'order number', key: { orderNumber: 1 }, unique: true },
+  {
+    model: PaymentAttempt,
+    label: 'payment attempt ID',
+    key: { attemptId: 1 },
+    unique: true,
+    name: 'unique_payment_attempt_id'
+  },
+  {
+    model: PaymentAttempt,
+    label: 'payment attempt idempotency',
+    key: { orderNumber: 1, customerId: 1, idempotencyKey: 1 },
+    unique: true,
+    name: 'unique_payment_attempt_idempotency',
+    partialFilterExpression: {
+      idempotencyKey: { $type: 'string', $gt: '' }
+    }
+  },
+  {
+    model: PaymentAttempt,
+    label: 'payment reference',
+    key: { paymentReference: 1 },
+    unique: true,
+    name: 'unique_payment_reference',
+    partialFilterExpression: {
+      paymentReference: { $type: 'string', $gt: '' }
+    }
+  },
+  {
+    model: PaymentAttempt,
+    label: 'current payment attempt per order',
+    key: { orderNumber: 1 },
+    unique: true,
+    name: 'unique_current_payment_attempt_per_order',
+    partialFilterExpression: { isCurrent: true }
+  }
 ];
 
 export function databaseNameFromUri(uri) {
@@ -211,9 +247,7 @@ async function ensureAndVerifyIndexes() {
   }
   return {
     verified,
-    notApplicable: [
-      'payment reference: no unique index is declared by the current Order model'
-    ]
+    notApplicable: []
   };
 }
 
@@ -262,6 +296,7 @@ export async function createMongoIntegrationContext() {
         User,
         Product,
         Order,
+        PaymentAttempt,
         Promotion,
         IntegrationTestRecord
       },

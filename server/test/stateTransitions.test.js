@@ -57,6 +57,12 @@ describe('shared FASTY state definitions', () => {
     assert.equal(validateStateTransition(
       STATE_TYPES.inventoryReservation, 'committed', 'released'
     ).valid, false);
+    assert.equal(validateStateTransition(
+      STATE_TYPES.payment, 'simulated_paid', 'verified_success'
+    ).code, 'INVALID_TRANSITION');
+    assert.equal(validateStateTransition(
+      STATE_TYPES.payment, 'simulated_failed', 'simulated_pending'
+    ).code, 'INVALID_TRANSITION');
   });
 
   it('rejects unknown states and state types predictably', () => {

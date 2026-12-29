@@ -1,4 +1,5 @@
 import mongoose from 'mongoose';
+import { INVENTORY_RESERVATION_STATES } from '../config/stateDefinitions.js';
 
 /**
  * Order schema reserves the workflow fields for later modules.
@@ -45,7 +46,7 @@ const orderSchema = new mongoose.Schema(
     deliveryAddress: { type: String, default: '' },
     status: {
       type: String,
-      enum: ['placed', 'confirmed', 'packing', 'out_for_delivery', 'delivered', 'cancellation_requested', 'cancelled'],
+      enum: ['placed', 'payment_failed', 'confirmed', 'packing', 'out_for_delivery', 'delivered', 'cancellation_requested', 'cancelled'],
       default: 'placed'
     },
     stateVersion: { type: Number, min: 0, default: 0 },
@@ -56,6 +57,8 @@ const orderSchema = new mongoose.Schema(
       simulated: { type: Boolean, default: true }
       , attemptedAt: Date
       , lastOutcome: { type: String, enum: ['', 'pending', 'success', 'failure'], default: '' }
+      // Compatibility projection of the authoritative PaymentAttempt record.
+      , currentAttemptId: { type: String, default: '' }
     },
     promotion: {
       promotionId: { type: String, default: '' },
@@ -72,6 +75,17 @@ const orderSchema = new mongoose.Schema(
     inventoryReservedAt: Date,
     inventoryReleasedAt: Date,
     inventoryCommittedAt: Date,
+    // Missing state is intentional for legacy orders. It must not be inferred
+    // as an active reservation merely because inventoryReleasedAt is absent.
+    inventoryReservation: {
+      state: {
+        type: String,
+        enum: INVENTORY_RESERVATION_STATES
+      },
+      reservedAt: Date,
+      releasedAt: Date,
+      committedAt: Date
+    },
     cancellation: {
       status: { type: String, enum: ['', 'pending', 'approved', 'rejected'], default: '' },
       reason: { type: String, default: '' },
