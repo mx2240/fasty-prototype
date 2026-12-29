@@ -8,7 +8,8 @@
     "dev": "nodemon src/index.js",
     "start": "node src/index.js",
     "test": "node --test test/*.test.js",
-    "test:mongodb": "node --test test/mongodb/*.test.js"
+    "test:mongodb": "node --test test/mongodb/*.test.js",
+    "backfill:promotion-usage": "node scripts/backfillPromotionUsageCount.js"
   },
   "dependencies": {
     "cors": "^2.8.5",

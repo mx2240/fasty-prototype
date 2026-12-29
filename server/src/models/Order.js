@@ -46,7 +46,7 @@ const orderSchema = new mongoose.Schema(
     deliveryAddress: { type: String, default: '' },
     status: {
       type: String,
-      enum: ['placed', 'payment_failed', 'confirmed', 'packing', 'out_for_delivery', 'delivered', 'cancellation_requested', 'cancelled'],
+      enum: ['placed', 'payment_pending', 'payment_failed', 'confirmed', 'packing', 'out_for_delivery', 'delivered', 'cancellation_requested', 'cancelled'],
       default: 'placed'
     },
     stateVersion: { type: Number, min: 0, default: 0 },

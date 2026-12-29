@@ -5,6 +5,11 @@ import { memoryStore } from './memoryStore.js';
 import { notFound } from '../utils/ApiError.js';
 import { inventoryRepository } from './inventoryRepository.js';
 import { withOrderOperationLock } from './orderOperationLock.js';
+import {
+  applySession,
+  getActiveMongoSession,
+  sessionOptions
+} from './transactionSession.js';
 
 const normalize = (doc, { includePickupPin = false } = {}) => {
   const obj = typeof doc.toObject === 'function' ? doc.toObject() : { ...doc };
@@ -20,11 +25,27 @@ const normalize = (doc, { includePickupPin = false } = {}) => {
   return order;
 };
 
+function duplicateOrderNumberError(orderNumber) {
+  const error = new Error(
+    'E11000 duplicate key error collection: orders index: orderNumber_1'
+  );
+  error.code = 11000;
+  error.keyPattern = { orderNumber: 1 };
+  error.keyValue = { orderNumber };
+  return error;
+}
+
 export const orderRepository = {
   async create(order) {
     if (env.dbMode === 'mongodb') {
-      const doc = await Order.create(order);
+      const session = getActiveMongoSession();
+      const doc = session
+        ? (await Order.create([order], { session }))[0]
+        : await Order.create(order);
       return normalize(doc);
+    }
+    if (memoryStore.orders.some((item) => item.orderNumber === order.orderNumber)) {
+      throw duplicateOrderNumberError(order.orderNumber);
     }
     const record = {
       ...order,
@@ -40,7 +61,7 @@ export const orderRepository = {
     if (env.dbMode === 'mongodb') {
       const query = Order.findOne({ orderNumber });
       if (includePickupPin) query.select('+warehouse.pickupPin');
-      const doc = await query.lean();
+      const doc = await applySession(query, getActiveMongoSession()).lean();
       return doc ? normalize(doc, { includePickupPin }) : null;
     }
     const record = memoryStore.orders.find((o) => o.orderNumber === orderNumber);
@@ -49,7 +70,10 @@ export const orderRepository = {
 
   async list() {
     if (env.dbMode === 'mongodb') {
-      const docs = await Order.find().sort({ createdAt: -1 }).lean();
+      const docs = await applySession(
+        Order.find().sort({ createdAt: -1 }),
+        getActiveMongoSession()
+      ).lean();
       return docs.map(normalize);
     }
     return memoryStore.orders.map(normalize);
@@ -60,11 +84,13 @@ export const orderRepository = {
    */
   async update(id, patch) {
     if (env.dbMode === 'mongodb') {
-      const updated = await Order.findOneAndUpdate(
+      const session = getActiveMongoSession();
+      const query = Order.findOneAndUpdate(
         { orderNumber: id },
         { $set: patch, $inc: { stateVersion: 1 } },
-        { new: true, runValidators: true }
-      ).lean();
+        { new: true, runValidators: true, ...sessionOptions(session) }
+      );
+      const updated = await query.lean();
       if (!updated) throw notFound('Order not found');
       return normalize(updated);
     }

@@ -28,7 +28,8 @@ export const MUTABLE_MEMORY_COLLECTIONS = Object.freeze([
   'warehouseActivities',
   'demoSessions',
   'paymentIdempotency',
-  'paymentAttempts'
+  'paymentAttempts',
+  'checkoutIdempotency'
 ]);
 
 const mutableCollectionSet = new Set(MUTABLE_MEMORY_COLLECTIONS);
@@ -71,7 +72,8 @@ function createInitialCollections() {
     warehouseActivities: [],
     demoSessions: new Map(),
     paymentIdempotency: new Map(),
-    paymentAttempts: []
+    paymentAttempts: [],
+    checkoutIdempotency: []
   };
 }
 

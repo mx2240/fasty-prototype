@@ -61,15 +61,18 @@ describe('payment simulation and reservation audit coverage', () => {
     assert.equal(result.payload.data.payment.status, 'simulated_pending');
     assert.equal(result.payload.data.payment.simulated, true);
     assert.match(result.payload.data.payment.reference, /^SIM-/);
-    assert.equal(product.stock, initialStock);
-    assert.equal(product.reserved, 2);
+    const reservedProduct = memoryStore.products.find((item) => item.id === 'prd-plantain');
+    assert.equal(reservedProduct.stock, initialStock);
+    assert.equal(reservedProduct.reserved, 2);
     assert.ok(result.payload.data.inventoryReservedAt);
   });
 
   it('releases a reservation exactly once on supported direct cancellation', async () => {
     const customer = await login('customer.demo@fasty.example');
     const admin = await login('admin.demo@fasty.example');
-    const product = memoryStore.products.find((item) => item.id === 'prd-plantain');
+    const currentReserved = () => (
+      memoryStore.products.find((item) => item.id === 'prd-plantain').reserved
+    );
     const created = await request('/orders', {
       method: 'POST',
       token: customer,
@@ -85,7 +88,7 @@ describe('payment simulation and reservation audit coverage', () => {
       }
     });
     const orderNumber = created.payload.data.orderNumber;
-    assert.equal(product.reserved, 1);
+    assert.equal(currentReserved(), 1);
 
     const body = { reason: 'changed_mind', note: 'Audit cancellation' };
     const cancelled = await request(`/orders/${orderNumber}/cancel`, {
@@ -95,7 +98,7 @@ describe('payment simulation and reservation audit coverage', () => {
     });
     assert.equal(cancelled.status, 200);
     assert.equal(cancelled.payload.data.status, 'cancellation_requested');
-    assert.equal(product.reserved, 1);
+    assert.equal(currentReserved(), 1);
     const approved = await request(`/admin/orders/${orderNumber}/cancellation`, {
       method: 'POST',
       token: admin,
@@ -103,7 +106,7 @@ describe('payment simulation and reservation audit coverage', () => {
     });
     assert.equal(approved.status, 200);
     assert.equal(approved.payload.data.status, 'cancelled');
-    assert.equal(product.reserved, 0);
+    assert.equal(currentReserved(), 0);
 
     const duplicate = await request(`/orders/${orderNumber}/cancel`, {
       method: 'POST',
@@ -111,6 +114,6 @@ describe('payment simulation and reservation audit coverage', () => {
       body
     });
     assert.equal(duplicate.status, 400);
-    assert.equal(product.reserved, 0);
+    assert.equal(currentReserved(), 0);
   });
 });

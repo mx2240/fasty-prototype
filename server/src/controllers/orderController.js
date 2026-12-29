@@ -1,14 +1,13 @@
-import { createHash, randomBytes } from 'node:crypto';
+import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import { CHECKOUT_CONFIG, PAYMENT_METHOD_IDS } from '../config/checkout.js';
-import { catalogRepository } from '../repositories/catalogRepository.js';
 import { orderRepository } from '../repositories/orderRepository.js';
 import { sessionRepository } from '../repositories/sessionRepository.js';
 import { userRepository } from '../repositories/userRepository.js';
-import { inventoryRepository } from '../repositories/inventoryRepository.js';
 import { warehouseRepository } from '../repositories/warehouseRepository.js';
-import { promotionRepository } from '../repositories/promotionRepository.js';
 import { paymentRepository } from '../repositories/paymentRepository.js';
+import { normalizePromoCode, priceOrder } from '../services/orderPricing.js';
+import { orderCheckoutService } from '../services/orderCheckoutService.js';
 import { sendSuccess } from '../utils/ApiResponse.js';
 import { asyncHandler } from '../utils/asyncHandler.js';
 import { badRequest, conflict, forbidden, notFound, unauthorized, ApiError } from '../utils/ApiError.js';
@@ -19,6 +18,7 @@ const PAYMENT_CONFLICT_CODES = new Set([
   'NON_CURRENT_ATTEMPT',
   'CANCELLATION_PENDING',
   'INVALID_ORDER_STATE',
+  'ORDER_ALREADY_PAID',
   'IDEMPOTENCY_PAYLOAD_MISMATCH',
   'DUPLICATE_CURRENT_ATTEMPT',
   'DUPLICATE_ATTEMPT_ID',
@@ -43,7 +43,10 @@ function mapPaymentError(error) {
   return internal;
 }
 
-const roundMoney = (value) => Math.round((value + Number.EPSILON) * 100) / 100;
+const PREPAID_PAYMENT_METHOD_IDS = PAYMENT_METHOD_IDS.filter(
+  (method) => method !== 'cash_on_delivery_simulated'
+);
+const CHECKOUT_IDEMPOTENCY_KEY_PATTERN = /^[A-Za-z0-9._~-]{1,120}$/;
 
 const orderItemSchema = z.object({
   productId: z.string().trim().min(1).max(120),
@@ -63,50 +66,70 @@ const promoCodeSchema = z.preprocess(
   z.string().min(1).max(40).regex(/^[A-Z0-9_-]+$/, 'Enter a valid promo code').optional()
 );
 
+const checkoutBodyShape = {
+  customerName: z.string().trim().min(2, 'Enter a sample customer name').max(100),
+  customerPhone: z
+    .string()
+    .trim()
+    .min(7, 'Enter a sample phone number')
+    .max(30)
+    .regex(/^[0-9+\s()-]+$/, 'Phone number may only contain digits, spaces, +, - and parentheses'),
+  fulfilmentMethod: z.enum(['delivery', 'pickup'], {
+    errorMap: () => ({ message: 'Choose delivery or pickup' })
+  }),
+  deliveryArea: z.string().trim().max(80).optional().default(''),
+  deliveryAddress: z.string().trim().max(240).optional().default(''),
+  notes: z.string().trim().max(400).optional().default(''),
+  promoCode: promoCodeSchema,
+  items: z
+    .array(orderItemSchema)
+    .min(1, 'Add at least one product to your basket')
+    .max(CHECKOUT_CONFIG.maxItemsPerOrder)
+};
+
+function refineDeliveryDetails(data, ctx) {
+  if (data.fulfilmentMethod === 'delivery') {
+    if (!data.deliveryArea) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['deliveryArea'],
+        message: 'Select a sample delivery area'
+      });
+    }
+    if (data.deliveryAddress.length < 5) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['deliveryAddress'],
+        message: 'Enter a sample delivery address'
+      });
+    }
+  }
+}
+
 export const createOrderSchema = z.object({
   body: z
     .object({
-      customerName: z.string().trim().min(2, 'Enter a sample customer name').max(100),
-      customerPhone: z
-        .string()
-        .trim()
-        .min(7, 'Enter a sample phone number')
-        .max(30)
-        .regex(/^[0-9+\s()-]+$/, 'Phone number may only contain digits, spaces, +, - and parentheses'),
-      fulfilmentMethod: z.enum(['delivery', 'pickup'], {
-        errorMap: () => ({ message: 'Choose delivery or pickup' })
-      }),
-      deliveryArea: z.string().trim().max(80).optional().default(''),
-      deliveryAddress: z.string().trim().max(240).optional().default(''),
-      notes: z.string().trim().max(400).optional().default(''),
+      ...checkoutBodyShape,
       paymentMethod: z.enum(PAYMENT_METHOD_IDS, {
         errorMap: () => ({ message: 'Choose a simulated payment option' })
       }),
-      promoCode: promoCodeSchema,
-      items: z
-        .array(orderItemSchema)
-        .min(1, 'Add at least one product to your basket')
-        .max(CHECKOUT_CONFIG.maxItemsPerOrder),
       demoToken: z.string().optional()
     })
-    .superRefine((data, ctx) => {
-      if (data.fulfilmentMethod === 'delivery') {
-        if (!data.deliveryArea) {
-          ctx.addIssue({
-            code: z.ZodIssueCode.custom,
-            path: ['deliveryArea'],
-            message: 'Select a sample delivery area'
-          });
-        }
-        if (data.deliveryAddress.length < 5) {
-          ctx.addIssue({
-            code: z.ZodIssueCode.custom,
-            path: ['deliveryAddress'],
-            message: 'Enter a sample delivery address'
-          });
-        }
-      }
+    .superRefine(refineDeliveryDetails)
+});
+
+export const createPrepaidOrderSchema = z.object({
+  body: z
+    .object({
+      ...checkoutBodyShape,
+      paymentMethod: z.enum(PREPAID_PAYMENT_METHOD_IDS, {
+        errorMap: () => ({
+          message: 'Choose a prepaid simulated payment option; cash on delivery is not allowed'
+        })
+      }),
+      idempotencyKey: z.string().trim().min(1).max(120).optional()
     })
+    .superRefine(refineDeliveryDetails)
 });
 
 export const orderParamsSchema = z.object({
@@ -126,87 +149,6 @@ export const validatePromoSchema = z.object({
   })
 });
 
-function generateOrderNumber() {
-  const now = new Date();
-  const datePart = [
-    now.getUTCFullYear(),
-    String(now.getUTCMonth() + 1).padStart(2, '0'),
-    String(now.getUTCDate()).padStart(2, '0')
-  ].join('');
-  return `FST-${datePart}-${randomBytes(3).toString('hex').toUpperCase()}`;
-}
-
-const normalizePromoCode = (code) => {
-  if (typeof code !== 'string') return '';
-  return code.trim().toUpperCase();
-};
-
-const getPromotionUsageCount = async (promotion) => {
-  const orders = await orderRepository.list();
-  const code = normalizePromoCode(promotion.code);
-  const promoId = String(promotion.id || promotion._id || '');
-  return orders.filter((order) => {
-    if (!order || order.status === 'cancelled') return false;
-    const sameCode = code && normalizePromoCode(order.promotion?.code) === code;
-    const sameId = promoId && String(order.promotion?.promotionId || '') === promoId;
-    return Boolean(sameCode || sameId);
-  }).length;
-};
-
-async function resolvePromotionForOrder({ promoCode, items, subtotalGhs }) {
-  const code = normalizePromoCode(promoCode);
-  if (!code) return null;
-
-  const promotion = await promotionRepository.findByCode(code);
-  if (!promotion) throw badRequest('This promo code is not valid.');
-
-  const now = Date.now();
-  const start = new Date(promotion.startDate).getTime();
-  const end = new Date(promotion.endDate).getTime();
-  if (!promotion.isActive) throw badRequest('This promo code is not active.');
-  if (Number.isFinite(start) && now < start) throw badRequest('This promo code is not active yet.');
-  if (Number.isFinite(end) && now > end) throw badRequest('This promo code has expired.');
-
-  const minOrder = Number(promotion.minOrderValueGhs || 0);
-  if (subtotalGhs < minOrder) {
-    throw badRequest(`This promo code requires a minimum order of GHS ${minOrder.toFixed(2)}.`);
-  }
-
-  const categories = Array.isArray(promotion.categories) ? promotion.categories.filter(Boolean) : [];
-  const productIds = Array.isArray(promotion.productIds) ? promotion.productIds.filter(Boolean) : [];
-  if (categories.length > 0 || productIds.length > 0) {
-    const eligible = items.some((item) => {
-      const byProduct = productIds.includes(item.productId);
-      const byCategory = categories.includes(item.category);
-      return byProduct || byCategory;
-    });
-    if (!eligible) throw badRequest('This promo code does not apply to the items in your basket.');
-  }
-
-  if (typeof promotion.usageLimit === 'number' && promotion.usageLimit >= 0) {
-    const usageCount = await getPromotionUsageCount(promotion);
-    if (usageCount >= promotion.usageLimit) throw badRequest('This promo code has reached its usage limit.');
-  }
-
-  let discountGhs = 0;
-  if (promotion.discountType === 'percentage') {
-    discountGhs = roundMoney((subtotalGhs * Number(promotion.value || 0)) / 100);
-  } else {
-    discountGhs = roundMoney(Number(promotion.value || 0));
-  }
-  discountGhs = Math.min(discountGhs, subtotalGhs);
-  if (discountGhs <= 0) throw badRequest('This promo code does not provide a valid discount.');
-
-  return {
-    promotionId: String(promotion.id || promotion._id || ''),
-    code,
-    title: promotion.title || '',
-    discountType: promotion.discountType,
-    value: Number(promotion.value || 0),
-    discountAmountGhs: discountGhs
-  };
-}
-
 /** Returns prototype checkout values (demo delivery fee, sample Kumasi areas, simulated payment options). */
 export const getCheckoutConfig = asyncHandler(async (_req, res) => {
   sendSuccess(res, {
@@ -220,30 +162,14 @@ export const validatePromo = asyncHandler(async (req, res) => {
   const code = normalizePromoCode(input.code);
   if (!code) throw badRequest('Enter a promo code.');
 
-  const quantities = new Map();
-  for (const item of input.items) {
-    const next = (quantities.get(item.productId) || 0) + item.quantity;
-    if (next > CHECKOUT_CONFIG.maxQuantityPerItem) {
-      throw badRequest(`Maximum ${CHECKOUT_CONFIG.maxQuantityPerItem} units allowed per product`);
-    }
-    quantities.set(item.productId, next);
-  }
-
-  const resolvedItems = [];
-  for (const [productId, quantity] of quantities.entries()) {
-    const product = await catalogRepository.findById(productId);
-    if (!product) throw badRequest(`Product not found: ${productId}`);
-    const unitPriceGhs = roundMoney(Number(product.priceGhs));
-    resolvedItems.push({
-      productId: product.id,
-      category: product.category || '',
-      quantity,
-      unitPriceGhs,
-      lineTotalGhs: roundMoney(unitPriceGhs * quantity)
-    });
-  }
-  const subtotalGhs = roundMoney(resolvedItems.reduce((sum, item) => sum + item.lineTotalGhs, 0));
-  const appliedPromotion = await resolvePromotionForOrder({ promoCode: code, items: resolvedItems, subtotalGhs });
+  const priced = await priceOrder({
+    items: input.items,
+    fulfilmentMethod: input.fulfilmentMethod,
+    promoCode: code,
+    checkStock: false,
+    requirePromo: true
+  });
+  const appliedPromotion = priced.appliedPromotion;
   sendSuccess(res, {
     message: 'Promo code applied.',
     data: {
@@ -253,7 +179,7 @@ export const validatePromo = asyncHandler(async (req, res) => {
       discountType: appliedPromotion.discountType,
       value: appliedPromotion.value,
       discountAmountGhs: appliedPromotion.discountAmountGhs,
-      subtotalGhs
+      subtotalGhs: priced.subtotalGhs
     },
     meta: { simulated: true, prototype: true }
   });
@@ -265,105 +191,52 @@ export const validatePromo = asyncHandler(async (req, res) => {
  */
 export const createOrder = asyncHandler(async (req, res) => {
   const input = req.validated.body;
-
-  // Merge duplicate product lines so a single product cannot bypass the per-item cap.
-  const quantities = new Map();
-  for (const item of input.items) {
-    const next = (quantities.get(item.productId) || 0) + item.quantity;
-    if (next > CHECKOUT_CONFIG.maxQuantityPerItem) {
-      throw badRequest(
-        `Maximum ${CHECKOUT_CONFIG.maxQuantityPerItem} units allowed per product`,
-        [{ path: 'body.items', message: `Too many units requested for ${item.productId}` }]
-      );
-    }
-    quantities.set(item.productId, next);
-  }
-
-  const resolvedItems = [];
-  for (const [productId, quantity] of quantities.entries()) {
-    const product = await catalogRepository.findById(productId);
-    if (!product) throw badRequest(`Product not found: ${productId}`);
-    if (product.stock < 1) throw badRequest(`${product.name} is currently out of stock`);
-    if (quantity > Number(product.stock || 0) - Number(product.reserved || 0)) {
-      throw badRequest(`Only ${Math.max(0, Number(product.stock || 0) - Number(product.reserved || 0))} of ${product.name} available in sample stock`);
-    }
-    const unitPriceGhs = roundMoney(Number(product.priceGhs));
-    resolvedItems.push({
-      productId: product.id,
-      name: product.name,
-      unit: product.unit,
-      category: product.category || '',
-      sku: product.sku || '',
-      image: product.image || '',
-      quantity,
-      unitPriceGhs,
-      lineTotalGhs: roundMoney(unitPriceGhs * quantity)
-    });
-  }
-
-  const subtotalGhs = roundMoney(
-    resolvedItems.reduce((sum, item) => sum + item.lineTotalGhs, 0)
-  );
-  const deliveryFeeGhs =
-    input.fulfilmentMethod === 'delivery' ? CHECKOUT_CONFIG.deliveryFeeGhs : CHECKOUT_CONFIG.pickupFeeGhs;
-
-  const appliedPromotion = await resolvePromotionForOrder({
-    promoCode: input.promoCode,
-    items: resolvedItems,
-    subtotalGhs
-  });
-  const discountGhs = appliedPromotion?.discountAmountGhs || 0;
-  const totalGhs = roundMoney(Math.max(0, subtotalGhs - discountGhs) + deliveryFeeGhs);
-
   const demoUserId = input.demoToken ? sessionRepository.getUserId(input.demoToken) : null;
   const demoUser = req.user || (demoUserId ? await userRepository.findById(demoUserId) : null);
-  const isCashOnDelivery = input.paymentMethod === 'cash_on_delivery_simulated';
 
-  let orderNumber = generateOrderNumber();
-  // Guard against the extremely unlikely collision in the same millisecond.
-  while (await orderRepository.findByOrderNumber(orderNumber)) {
-    orderNumber = generateOrderNumber();
-  }
-
-  const reservations = await inventoryRepository.reserve(resolvedItems);
-  let order;
-  try {
-    order = await orderRepository.create({
-    orderNumber,
-    customerId: demoUser?.id || 'guest-prototype',
-     customerName: demoUser?.role === 'customer' && !demoUser.isSample ? demoUser.name : input.customerName,
-     customerPhone: demoUser?.role === 'customer' && !demoUser.isSample && demoUser.phone ? demoUser.phone : input.customerPhone,
-    fulfilmentMethod: input.fulfilmentMethod,
-    deliveryArea: input.fulfilmentMethod === 'delivery' ? input.deliveryArea : '',
-    deliveryAddress: input.fulfilmentMethod === 'delivery' ? input.deliveryAddress : '',
-    items: resolvedItems.map(({ category: _category, ...item }) => item),
-    subtotalGhs,
-    deliveryFeeGhs,
-    discountGhs,
-    promotion: appliedPromotion || undefined,
-    totalGhs,
-    status: 'placed',
-    payment: {
-      method: input.paymentMethod,
-      status: isCashOnDelivery ? 'simulated_pending' : 'simulated_paid',
-      reference: `SIM-${randomBytes(4).toString('hex').toUpperCase()}`,
-      simulated: true
-    },
-    notes: input.notes,
-      isPrototype: true,
-      inventoryReservedAt: new Date(),
-      cancellation: { status: '' }
-    });
-  } catch (error) {
-    await inventoryRepository.release(reservations);
-    throw error;
-  }
+  const order = await orderCheckoutService.createLegacyOrder({ input, user: demoUser });
 
   sendSuccess(res, {
     message: 'Simulated demo order placed. No real payment was processed.',
     data: order,
     meta: { simulated: true, prototype: true },
     statusCode: 201
+  });
+});
+
+/**
+ * Authenticated prepaid checkout. The idempotency key makes identical retries
+ * return the originally committed order without reserving stock or consuming a
+ * promotion twice.
+ */
+export const createPrepaidOrder = asyncHandler(async (req, res) => {
+  const input = req.validated.body;
+  const headerKey = req.header('idempotency-key');
+  if (input.idempotencyKey && headerKey && input.idempotencyKey !== headerKey.trim()) {
+    throw badRequest('The idempotency key must match in the request body and header');
+  }
+  const idempotencyKey = (input.idempotencyKey || headerKey || '').trim();
+  if (!idempotencyKey) throw badRequest('An idempotency key is required');
+  if (!CHECKOUT_IDEMPOTENCY_KEY_PATTERN.test(idempotencyKey)) {
+    throw badRequest('The idempotency key has an invalid format');
+  }
+  if (input.paymentMethod === 'cash_on_delivery_simulated') {
+    throw badRequest('Cash on delivery is not available for prepaid checkout');
+  }
+
+  const result = await orderCheckoutService.createPrepaidOrder({
+    request: input,
+    customer: req.user,
+    idempotencyKey
+  });
+
+  sendSuccess(res, {
+    message: result.replayed
+      ? 'The prepaid checkout request was already processed.'
+      : 'Prepaid order created. Complete simulated payment to confirm.',
+    data: result.order,
+    meta: { simulated: true, prototype: true },
+    statusCode: result.replayed ? 200 : 201
   });
 });
 

@@ -551,7 +551,7 @@ describe('POST /api/v1/orders/:orderNumber/payment controller integration', () =
 
   it('14. never promotes simulated payments to verified states and sanitizes 500 errors', async () => {
     const { token } = await registerCustomer('internal');
-    const order = await createOrder(token, { paymentMethod: 'momo_mtn_simulated' });
+    const order = await createOrder(token);
 
     const originalConfirm = paymentRepository.confirmPayment;
     paymentRepository.confirmPayment = async () => {

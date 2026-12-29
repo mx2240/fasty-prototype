@@ -4,6 +4,7 @@ import { User } from '../../src/models/User.js';
 import { Product } from '../../src/models/Product.js';
 import { Order } from '../../src/models/Order.js';
 import { PaymentAttempt } from '../../src/models/PaymentAttempt.js';
+import { CheckoutIdempotency } from '../../src/models/CheckoutIdempotency.js';
 import { Promotion } from '../../src/models/Promotion.js';
 import { seedDatabaseIfMongo } from '../../src/config/seed.js';
 
@@ -87,6 +88,13 @@ const indexDefinitions = [
     unique: true,
     name: 'unique_current_payment_attempt_per_order',
     partialFilterExpression: { isCurrent: true }
+  },
+  {
+    model: CheckoutIdempotency,
+    label: 'checkout idempotency',
+    key: { customerId: 1, idempotencyKey: 1 },
+    unique: true,
+    name: 'unique_checkout_idempotency'
   }
 ];
 
@@ -297,6 +305,7 @@ export async function createMongoIntegrationContext() {
         Product,
         Order,
         PaymentAttempt,
+        CheckoutIdempotency,
         Promotion,
         IntegrationTestRecord
       },

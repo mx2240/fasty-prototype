@@ -15,6 +15,7 @@ const TERMINAL_ATTEMPTS = new Set([
 ]);
 const CONFIRMABLE_ORDER_STATES = new Set(['created', 'placed', 'payment_pending']);
 const FAILURE_ORDER_STATES = new Set(['created', 'placed', 'payment_pending']);
+const PAID_PAYMENT_STATES = new Set(['simulated_paid', 'verified_success', 'cod_collected']);
 
 function paymentError(code, message, statusCode = 409) {
   const error = new Error(message);
@@ -60,6 +61,12 @@ function checkAttemptOwner(attempt, orderNumber, customerId) {
   if (!attempt) throw notFound('Payment attempt not found');
   if (attempt.orderNumber !== orderNumber || attempt.customerId !== customerId) {
     throw forbidden('You can only access your own payment');
+  }
+}
+
+function rejectAlreadyPaidOrder(order) {
+  if (PAID_PAYMENT_STATES.has(order?.payment?.status)) {
+    throw paymentError('ORDER_ALREADY_PAID', 'This order has already been paid');
   }
 }
 
@@ -115,6 +122,7 @@ async function createMemoryAttempt(data) {
     }
     return plain(existing);
   }
+  rejectAlreadyPaidOrder(order);
   if (memoryStore.paymentAttempts.some((item) => item.attemptId === data.attemptId)) {
     throw paymentError('DUPLICATE_ATTEMPT_ID', 'The payment attempt ID already exists');
   }
@@ -173,6 +181,7 @@ export const paymentRepository = {
         }
         return plain(existing);
       }
+      rejectAlreadyPaidOrder(order);
 
       const session = await mongoose.startSession();
       try {
