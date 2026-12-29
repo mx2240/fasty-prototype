@@ -53,15 +53,21 @@ export const inventoryRepository = {
     }
   },
 
-  async release(items = []) {
+  async release(items = [], { session, strict = false } = {}) {
     for (const item of items) {
       const quantity = Number(item.quantity);
       if (!Number.isInteger(quantity) || quantity < 1) continue;
       if (env.dbMode === 'mongodb') {
-        const product = await Product.findOne({ $or: [{ _id: item.productId }, { slug: item.productId }] });
-        if (product) {
-          product.reserved = Math.max(0, toNumber(product.reserved, 0) - quantity);
-          await product.save();
+        const result = await Product.updateOne(
+          {
+            $or: [{ _id: item.productId }, { slug: item.productId }],
+            reserved: { $gte: quantity }
+          },
+          { $inc: { reserved: -quantity } },
+          session ? { session } : {}
+        );
+        if (result.matchedCount !== 1 && strict) {
+          throw badRequest(`Unable to release inventory for ${item.name || item.productId}`);
         }
       } else {
         const product = findProductRecord(item.productId);

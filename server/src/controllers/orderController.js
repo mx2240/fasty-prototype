@@ -463,20 +463,24 @@ async function loadOwnedOrder(orderNumber, user) {
 }
 
 async function finalizeCancellation(order, actor, input, decisionNote = '') {
-  if (!order.inventoryReleasedAt && order.inventoryReservedAt) {
-    await inventoryRepository.release(order.items);
-  }
   const now = new Date();
-  return orderRepository.update(order.orderNumber, {
-    status: 'cancelled',
-    inventoryReleasedAt: order.inventoryReservedAt ? now : order.inventoryReleasedAt,
-    'cancellation.status': 'approved',
-    'cancellation.reason': input.reason || order.cancellation?.reason || '',
-    'cancellation.note': input.note ?? order.cancellation?.note ?? '',
-    'cancellation.decidedBy': actor.id,
-    'cancellation.decidedAt': now,
-    'cancellation.decisionNote': decisionNote
+  const updated = await orderRepository.finalizeCancellationWithInventory({
+    orderNumber: order.orderNumber,
+    items: order.inventoryReservedAt ? order.items : [],
+    filter: { status: { $in: ['placed', 'confirmed'] } },
+    patch: {
+      status: 'cancelled',
+      inventoryReleasedAt: order.inventoryReservedAt ? now : order.inventoryReleasedAt,
+      'cancellation.status': 'approved',
+      'cancellation.reason': input.reason || order.cancellation?.reason || '',
+      'cancellation.note': input.note ?? order.cancellation?.note ?? '',
+      'cancellation.decidedBy': actor.id,
+      'cancellation.decidedAt': now,
+      'cancellation.decisionNote': decisionNote
+    }
   });
+  if (!updated) throw badRequest('This order is already cancelled');
+  return updated;
 }
 
 export const requestCancellation = asyncHandler(async (req, res) => {

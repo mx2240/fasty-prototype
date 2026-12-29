@@ -1,7 +1,9 @@
+import mongoose from 'mongoose';
 import { env } from '../config/env.js';
 import { Order } from '../models/Order.js';
 import { memoryStore } from './memoryStore.js';
 import { notFound } from '../utils/ApiError.js';
+import { inventoryRepository } from './inventoryRepository.js';
 
 const normalize = (doc, { includePickupPin = false } = {}) => {
   const obj = typeof doc.toObject === 'function' ? doc.toObject() : { ...doc };
@@ -77,5 +79,46 @@ export const orderRepository = {
        target[parts.at(-1)] = value;
      }
      return normalize(record);
+  },
+
+  /**
+   * Claims an order cancellation and releases its inventory atomically in
+   * MongoDB. The conditional order update is the concurrency guard; the
+   * transaction rolls the order update back if any release fails.
+   */
+  async finalizeCancellationWithInventory({
+    orderNumber,
+    items = [],
+    filter = {},
+    patch = {}
+  }) {
+    if (env.dbMode !== 'mongodb') {
+      await inventoryRepository.release(items);
+      return this.update(orderNumber, patch);
+    }
+
+    const session = await mongoose.startSession();
+    let result = null;
+    try {
+      await session.withTransaction(async () => {
+        const updated = await Order.findOneAndUpdate(
+          {
+            orderNumber,
+            ...filter,
+            inventoryReleasedAt: { $in: [null] }
+          },
+          { $set: patch },
+          { new: true, runValidators: true, session }
+        ).lean();
+
+        if (!updated) return;
+
+        await inventoryRepository.release(items, { session, strict: true });
+        result = normalize(updated);
+      });
+      return result;
+    } finally {
+      await session.endSession();
+    }
   }
 };

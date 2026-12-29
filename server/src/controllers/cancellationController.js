@@ -1,4 +1,3 @@
-import { inventoryRepository } from '../repositories/inventoryRepository.js';
 import { orderRepository } from '../repositories/orderRepository.js';
 import { warehouseRepository } from '../repositories/warehouseRepository.js';
 import { sendSuccess } from '../utils/ApiResponse.js';
@@ -6,18 +5,21 @@ import { asyncHandler } from '../utils/asyncHandler.js';
 import { badRequest, notFound } from '../utils/ApiError.js';
 
 const finalize = async (order, actor, decisionNote = '') => {
-  if (!order.inventoryReleasedAt && order.inventoryReservedAt) {
-    await inventoryRepository.release(order.items);
-  }
   const now = new Date();
-  const updated = await orderRepository.update(order.orderNumber, {
-    status: 'cancelled',
-    inventoryReleasedAt: order.inventoryReservedAt ? now : order.inventoryReleasedAt,
-    'cancellation.status': 'approved',
-    'cancellation.decidedBy': actor.id,
-    'cancellation.decidedAt': now,
-    'cancellation.decisionNote': decisionNote
+  const updated = await orderRepository.finalizeCancellationWithInventory({
+    orderNumber: order.orderNumber,
+    items: order.inventoryReservedAt ? order.items : [],
+    filter: { 'cancellation.status': 'pending' },
+    patch: {
+      status: 'cancelled',
+      inventoryReleasedAt: order.inventoryReservedAt ? now : order.inventoryReleasedAt,
+      'cancellation.status': 'approved',
+      'cancellation.decidedBy': actor.id,
+      'cancellation.decidedAt': now,
+      'cancellation.decisionNote': decisionNote
+    }
   });
+  if (!updated) throw badRequest('This order has no pending cancellation request');
   await warehouseRepository.activity({
     orderNumber: order.orderNumber,
     type: 'cancellation_approved',
