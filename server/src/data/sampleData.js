@@ -203,6 +203,16 @@ export const SAMPLE_USERS = [
     phone: '000-000-0000',
     isSample: true,
     isActive: true
+  },
+  {
+    id: 'usr-rider-two',
+    name: 'Ama Mensah (Second Demo Rider)',
+    email: 'rider-two.demo@fasty.example',
+    role: 'rider',
+    area: 'Bantama, Kumasi',
+    phone: '000-000-0000',
+    isSample: true,
+    isActive: true
   }
 ];
 

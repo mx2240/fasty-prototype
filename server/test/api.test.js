@@ -86,7 +86,7 @@ describe('foundation API remains intact', () => {
   it('preserves simulated demo login, me and logout', async () => {
     const users = await request('/auth/demo-users');
     assert.equal(users.status, 200);
-    assert.equal(users.payload.data.length, 4);
+    assert.equal(users.payload.data.length, 5);
 
     const token = await demoLogin('customer.demo@fasty.example');
     const me = await request('/auth/me', { token });

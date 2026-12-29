@@ -610,7 +610,7 @@ describe('admin users', () => {
   it('lists all users including inactive', async () => {
     const list = await request('/admin/users', { token: adminToken });
     assert.equal(list.status, 200);
-    assert.equal(list.payload.data.length, 4);
+    assert.equal(list.payload.data.length, 5);
 
     const patch = await request('/admin/users/usr-warehouse', {
       method: 'PATCH',
@@ -621,7 +621,7 @@ describe('admin users', () => {
     assert.equal(patch.payload.data.isActive, false);
 
     const after = await request('/admin/users', { token: adminToken });
-    assert.equal(after.payload.data.length, 4);
+    assert.equal(after.payload.data.length, 5);
 
     const login = await request('/auth/demo-login', {
       method: 'POST',
