@@ -43,8 +43,12 @@ async function insertAttempt(label, overrides = {}) {
   return PaymentAttempt.create(attemptData(label, overrides));
 }
 
-async function assertDuplicate(promise) {
-  await assert.rejects(promise, (error) => error?.code === 11000);
+async function assertDuplicate(promise, expectedKeyPattern) {
+  await assert.rejects(promise, (error) => {
+    assert.equal(error?.code, 11000);
+    if (expectedKeyPattern) assert.deepEqual(error.keyPattern, expectedKeyPattern);
+    return true;
+  });
 }
 
 before(async () => {
@@ -85,18 +89,25 @@ describe('MongoDB PaymentAttempt unique indexes', () => {
       ...attemptData('idempotency-second'),
       orderNumber: first.orderNumber,
       customerId: first.customerId,
-      idempotencyKey: first.idempotencyKey
-    }));
+      idempotencyKey: first.idempotencyKey,
+      isCurrent: false
+    }), {
+      orderNumber: 1,
+      customerId: 1,
+      idempotencyKey: 1
+    });
 
     const differentOrder = await insertAttempt('idempotency-different-order', {
       customerId: first.customerId,
-      idempotencyKey: first.idempotencyKey
+      idempotencyKey: first.idempotencyKey,
+      isCurrent: false
     });
     assert.ok(differentOrder._id);
 
     const differentCustomer = await insertAttempt('idempotency-different-customer', {
       orderNumber: first.orderNumber,
-      idempotencyKey: first.idempotencyKey
+      idempotencyKey: first.idempotencyKey,
+      isCurrent: false
     });
     assert.ok(differentCustomer._id);
   });
