@@ -27,6 +27,7 @@ export const memoryStore = {
   warehouseActivities: [],
   demoSessions: new Map(),
   paymentIdempotency: new Map(),
+  paymentAttempts: [],
 
   reset() {
     this.products = clone(SAMPLE_PRODUCTS).map((product, index, products) => ({
@@ -43,5 +44,6 @@ export const memoryStore = {
     this.warehouseActivities = [];
     this.demoSessions.clear();
     this.paymentIdempotency.clear();
+    this.paymentAttempts = [];
   }
 };

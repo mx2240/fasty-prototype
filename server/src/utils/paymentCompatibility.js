@@ -18,6 +18,23 @@ export function hasEstablishedActiveReservation(order) {
 }
 
 /**
+ * Reservation eligibility for payment transitions. In addition to an explicit
+ * `reserved` state, supports current-checkout orders that persisted
+ * `inventoryReservedAt` before explicit reservation states were written — but
+ * only while no explicit state, release, or commit timestamp contradicts it.
+ * Read compatibility helpers above intentionally remain strict.
+ */
+export function hasActivePaymentReservation(order) {
+  if (hasEstablishedActiveReservation(order)) return true;
+  if (order?.inventoryReservation?.state) return false;
+  return Boolean(
+    order?.inventoryReservedAt
+    && !order?.inventoryReleasedAt
+    && !order?.inventoryCommittedAt
+  );
+}
+
+/**
  * Legacy payment records have no attempt pointer. They are returned as legacy
  * compatibility data and are not treated as current PaymentAttempt records.
  */

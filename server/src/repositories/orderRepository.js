@@ -4,6 +4,7 @@ import { Order } from '../models/Order.js';
 import { memoryStore } from './memoryStore.js';
 import { notFound } from '../utils/ApiError.js';
 import { inventoryRepository } from './inventoryRepository.js';
+import { withOrderOperationLock } from './orderOperationLock.js';
 
 const normalize = (doc, { includePickupPin = false } = {}) => {
   const obj = typeof doc.toObject === 'function' ? doc.toObject() : { ...doc };
@@ -82,7 +83,14 @@ export const orderRepository = {
       return normalize(record);
    },
 
-  async requestCancellationSnapshot({ orderNumber, requestedBy, requestedAt, reason, note }) {
+  async requestCancellationSnapshot({
+    orderNumber, requestedBy, requestedAt, reason, note, _skipOrderLock = false
+  }) {
+    if (env.dbMode !== 'mongodb' && !_skipOrderLock) {
+      return withOrderOperationLock(orderNumber, () => this.requestCancellationSnapshot({
+        orderNumber, requestedBy, requestedAt, reason, note, _skipOrderLock: true
+      }));
+    }
     if (env.dbMode === 'mongodb') {
       const current = await Order.findOne({ orderNumber }).lean();
       if (!current) throw notFound('Order not found');
@@ -138,7 +146,12 @@ export const orderRepository = {
     return normalize(record);
   },
 
-  async rejectCancellationSnapshot({ orderNumber, requestVersion, patch }) {
+  async rejectCancellationSnapshot({ orderNumber, requestVersion, patch, _skipOrderLock = false }) {
+    if (env.dbMode !== 'mongodb' && !_skipOrderLock) {
+      return withOrderOperationLock(orderNumber, () => this.rejectCancellationSnapshot({
+        orderNumber, requestVersion, patch, _skipOrderLock: true
+      }));
+    }
     if (env.dbMode === 'mongodb') {
       const updated = await Order.findOneAndUpdate(
         {
@@ -180,9 +193,15 @@ export const orderRepository = {
     orderNumber,
     items = [],
     filter = {},
-    patch = {}
+    patch = {},
+    _skipOrderLock = false
   }) {
     if (env.dbMode !== 'mongodb') {
+      if (!_skipOrderLock) {
+        return withOrderOperationLock(orderNumber, () => this.finalizeCancellationWithInventory({
+          orderNumber, items, filter, patch, _skipOrderLock: true
+        }));
+      }
       const record = memoryStore.orders.find((item) => item.orderNumber === orderNumber);
       if (!record) return null;
       const matches = Object.entries(filter).every(([key, expected]) => {

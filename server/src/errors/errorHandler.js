@@ -36,8 +36,7 @@ export function errorHandler(err, _req, res, _next) {
     success: false,
     error: {
       message,
-      ...(details ? { details } : {}),
-      ...(statusCode >= 500 && env.nodeEnv === 'development' ? { stack: err.stack } : {})
+      ...(details ? { details } : {})
     }
   });
 }

@@ -1,4 +1,4 @@
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { z } from 'zod';
 import { CHECKOUT_CONFIG, PAYMENT_METHOD_IDS } from '../config/checkout.js';
 import { catalogRepository } from '../repositories/catalogRepository.js';
@@ -8,9 +8,40 @@ import { userRepository } from '../repositories/userRepository.js';
 import { inventoryRepository } from '../repositories/inventoryRepository.js';
 import { warehouseRepository } from '../repositories/warehouseRepository.js';
 import { promotionRepository } from '../repositories/promotionRepository.js';
+import { paymentRepository } from '../repositories/paymentRepository.js';
 import { sendSuccess } from '../utils/ApiResponse.js';
 import { asyncHandler } from '../utils/asyncHandler.js';
-import { badRequest, conflict, forbidden, notFound, unauthorized } from '../utils/ApiError.js';
+import { badRequest, conflict, forbidden, notFound, unauthorized, ApiError } from '../utils/ApiError.js';
+import { hasActivePaymentReservation } from '../utils/paymentCompatibility.js';
+
+const PAYMENT_CONFLICT_CODES = new Set([
+  'STALE_ATTEMPT',
+  'NON_CURRENT_ATTEMPT',
+  'CANCELLATION_PENDING',
+  'INVALID_ORDER_STATE',
+  'IDEMPOTENCY_PAYLOAD_MISMATCH',
+  'DUPLICATE_CURRENT_ATTEMPT',
+  'DUPLICATE_ATTEMPT_ID',
+  'DUPLICATE_PAYMENT_REFERENCE',
+  'RESERVATION_UNAVAILABLE',
+  'INSUFFICIENT_RESERVED_STOCK'
+]);
+
+function mapPaymentError(error) {
+  if (error instanceof ApiError) return error;
+  // PaymentRepositoryError messages are fixed, non-sensitive literals.
+  if (error?.name === 'PaymentRepositoryError' && PAYMENT_CONFLICT_CODES.has(error.code)) {
+    return conflict(error.message);
+  }
+  if (error?.code === 11000) {
+    return conflict('A record with these details already exists');
+  }
+  // Unexpected persistence or programming failures surface as a generic 500 so
+  // stack traces, driver errors, and connection details never reach clients.
+  const internal = new ApiError(500, 'Internal server error');
+  internal.cause = error;
+  return internal;
+}
 
 const roundMoney = (value) => Math.round((value + Number.EPSILON) * 100) / 100;
 
@@ -345,6 +376,10 @@ export const paymentAttemptSchema = z.object({
   params: orderParamsSchema.shape.params,
   body: z.object({
     outcome: z.enum(['pending', 'success', 'failure']).default('success'),
+    paymentMethod: z.enum(PAYMENT_METHOD_IDS, {
+      errorMap: () => ({ message: 'Choose a supported simulated payment option' })
+    }).optional(),
+    expectedStateVersion: z.number().int().min(0).optional(),
     idempotencyKey: z.string().trim().min(8).max(120).optional()
   })
 });
@@ -358,38 +393,174 @@ export const getPaymentStatus = asyncHandler(async (req, res) => {
   sendSuccess(res, { data: order.payment, meta: { simulated: true, prototype: true } });
 });
 
+const PAYMENT_TRANSITION_ORDER_STATES = new Set(['created', 'placed', 'payment_pending']);
+const IDEMPOTENCY_KEY_PATTERN = /^[A-Za-z0-9._~-]{8,120}$/;
+
+function paymentReplayPayload(order, attempt) {
+  if (order?.payment?.currentAttemptId === attempt.attemptId) return order.payment;
+  return {
+    method: attempt.paymentMethod,
+    status: attempt.status,
+    reference: attempt.paymentReference,
+    simulated: true,
+    currentAttemptId: attempt.attemptId,
+    lastOutcome: attempt.status === 'simulated_paid' ? 'success' : 'failure'
+  };
+}
+
 export const attemptPayment = asyncHandler(async (req, res) => {
-  const { outcome, idempotencyKey } = req.validated.body;
-  const order = await orderRepository.findByOrderNumber(req.validated.params.orderNumber);
-  if (!order) throw notFound('Order reference not found');
-  if (order.customerId !== req.user?.id) throw forbidden('You can only pay for your own order');
-  const key = idempotencyKey || req.header('idempotency-key');
-  if (!key) throw badRequest('An idempotency key is required');
-  const { memoryStore } = await import('../repositories/memoryStore.js');
-  const scopedKey = `${req.user.id}:${order.orderNumber}:${key}`;
-  const previous = memoryStore.paymentIdempotency.get(scopedKey);
-  if (previous) return sendSuccess(res, { data: previous, message: 'The payment request was already processed.' });
-  if (order.payment.status === 'simulated_paid') {
-    const result = { ...order.payment };
-    memoryStore.paymentIdempotency.set(scopedKey, result);
-    return sendSuccess(res, { data: result, message: 'Payment was already successful.' });
-  }
-  if (['simulated_failed'].includes(order.payment.status) || order.status === 'cancelled') {
-    throw badRequest('This payment can no longer transition from its current state');
-  }
-  const nextStatus = outcome === 'success' ? 'simulated_paid' : outcome === 'failure' ? 'simulated_failed' : 'simulated_pending';
-  const payment = { ...order.payment, status: nextStatus, attemptedAt: new Date(), lastOutcome: outcome };
-  const patch = { payment };
-  if (outcome === 'failure') {
-    if (!order.inventoryReleasedAt && order.inventoryReservedAt) {
-      await inventoryRepository.release(order.items);
-      patch.inventoryReleasedAt = new Date();
+  try {
+    const input = req.validated.body;
+    const orderNumber = req.validated.params.orderNumber;
+    const customerId = req.user.id;
+    const order = await orderRepository.findByOrderNumber(orderNumber);
+    if (!order) throw notFound('Order reference not found');
+    if (order.customerId !== customerId) throw forbidden('You can only pay for your own order');
+
+    const headerKey = req.header('idempotency-key');
+    if (input.idempotencyKey && headerKey && input.idempotencyKey !== headerKey.trim()) {
+      throw badRequest('The idempotency key must match in the request body and header');
     }
-    patch.status = 'cancelled';
+    const idempotencyKey = (input.idempotencyKey || headerKey || '').trim();
+    if (!idempotencyKey) throw badRequest('An idempotency key is required');
+    if (!IDEMPOTENCY_KEY_PATTERN.test(idempotencyKey)) {
+      throw badRequest('The idempotency key has an invalid format');
+    }
+
+    const paymentMethod = input.paymentMethod || order.payment?.method;
+    if (!PAYMENT_METHOD_IDS.includes(paymentMethod)) {
+      throw badRequest('Choose a supported simulated payment option');
+    }
+    if (input.paymentMethod && input.paymentMethod !== order.payment?.method) {
+      throw badRequest('The payment method does not match the order');
+    }
+
+    // Hash only the normalized public request contract. The hash is persisted
+    // by the repository for idempotency comparison and is never returned.
+    const requestPayloadHash = createHash('sha256')
+      .update(JSON.stringify({
+        outcome: input.outcome,
+        paymentMethod,
+        expectedStateVersion: input.expectedStateVersion ?? null
+      }))
+      .digest('hex');
+
+    const existingByKey = await paymentRepository.findByIdempotencyKey({
+      orderNumber,
+      customerId,
+      idempotencyKey
+    });
+
+    // Validate lifecycle, version, and reservation before creating or
+    // superseding any durable attempt for a new key. Existing-key replays skip
+    // these checks so their original result can be replayed consistently.
+    if (!existingByKey) {
+      if (order.cancellation?.status === 'pending' || order.status === 'cancellation_requested') {
+        throw conflict('Payment cannot transition while cancellation is pending');
+      }
+      if (!PAYMENT_TRANSITION_ORDER_STATES.has(order.status)) {
+        throw conflict('The order is not eligible for this payment transition');
+      }
+      if (input.expectedStateVersion !== undefined
+        && Number(order.stateVersion || 0) !== Number(input.expectedStateVersion)) {
+        throw conflict('The order state has changed');
+      }
+      if (!hasActivePaymentReservation(order)) {
+        throw conflict('The order does not have an active inventory reservation');
+      }
+    }
+
+    const attempt = await paymentRepository.createAttempt({
+      orderNumber,
+      customerId,
+      paymentMethod,
+      amountGhs: Number(order.totalGhs || 0),
+      currency: 'GHS',
+      idempotencyKey,
+      requestPayloadHash
+    });
+
+    if (!attempt.isCurrent || attempt.supersededByAttemptId || attempt.failureReason === 'superseded') {
+      throw conflict('The payment attempt is no longer current');
+    }
+
+    // A durable terminal replay returns the existing projection without
+    // attempting a second state transition.
+    if (attempt.status !== 'simulated_pending') {
+      const replayOrder = await orderRepository.findByOrderNumber(orderNumber);
+      return sendSuccess(res, {
+        data: paymentReplayPayload(replayOrder, attempt),
+        message: 'The payment request was already processed.',
+        meta: { simulated: true, prototype: true }
+      });
+    }
+
+    if (input.outcome === 'pending') {
+      return sendSuccess(res, {
+        data: {
+          ...(order.payment || {}),
+          method: attempt.paymentMethod,
+          status: 'simulated_pending',
+          reference: attempt.paymentReference,
+          simulated: true,
+          currentAttemptId: attempt.attemptId,
+          attemptedAt: new Date(attempt.createdAt || Date.now()).toISOString(),
+          lastOutcome: 'pending'
+        },
+        message: 'Simulated payment pending.',
+        meta: { simulated: true, prototype: true }
+      });
+    }
+
+    try {
+      const result = input.outcome === 'success'
+        ? await paymentRepository.confirmPayment({
+          orderNumber,
+          customerId,
+          attemptId: attempt.attemptId,
+          expectedStateVersion: input.expectedStateVersion
+        })
+        : await paymentRepository.failPayment({
+          orderNumber,
+          customerId,
+          attemptId: attempt.attemptId,
+          expectedStateVersion: input.expectedStateVersion
+        });
+
+      return sendSuccess(res, {
+        data: result.order.payment,
+        message: `Simulated payment ${input.outcome}.`,
+        meta: { simulated: true, prototype: true }
+      });
+    } catch (transitionError) {
+      const mapped = mapPaymentError(transitionError);
+      if (mapped.statusCode === 409) {
+        // A concurrent request with the same idempotency key may have completed
+        // this exact attempt after createAttempt resolved it. Replay that
+        // committed outcome rather than returning a spurious conflict.
+        const [freshAttempt, freshOrder] = await Promise.all([
+          paymentRepository.findByAttemptId(attempt.attemptId, { customerId }),
+          orderRepository.findByOrderNumber(orderNumber)
+        ]);
+        const completedByConcurrentRetry = freshAttempt
+          && freshAttempt.idempotencyKey === idempotencyKey
+          && freshOrder?.payment?.currentAttemptId === freshAttempt.attemptId
+          && (input.outcome === 'success'
+            ? freshAttempt.status === 'simulated_paid'
+            : freshAttempt.status === 'simulated_failed' && freshAttempt.failureReason !== 'superseded');
+        if (completedByConcurrentRetry) {
+          return sendSuccess(res, {
+            data: freshOrder.payment,
+            message: 'The payment request was already processed.',
+            meta: { simulated: true, prototype: true }
+          });
+        }
+      }
+      throw mapped;
+    }
+  } catch (error) {
+    throw mapPaymentError(error);
   }
-  const updated = await orderRepository.update(order.orderNumber, patch);
-  memoryStore.paymentIdempotency.set(scopedKey, updated.payment);
-  sendSuccess(res, { data: updated.payment, message: `Simulated payment ${outcome}.`, meta: { simulated: true, prototype: true } });
 });
 
 export const getOrder = asyncHandler(async (req, res) => {

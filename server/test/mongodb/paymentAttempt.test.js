@@ -136,6 +136,23 @@ describe('MongoDB PaymentAttempt unique indexes', () => {
     assert.ok(historical._id);
   });
 
+  it('rejects query updates to every immutable identity field', async () => {
+    const attempt = await insertAttempt('query-immutable');
+    for (const field of ['attemptId', 'orderNumber', 'customerId']) {
+      await assert.rejects(
+        PaymentAttempt.updateOne(
+          { _id: attempt._id },
+          { $set: { [field]: unique(`replacement-${field}`) } }
+        ).exec(),
+        /PaymentAttempt identity and ownership fields are immutable/
+      );
+    }
+    const persisted = await PaymentAttempt.findById(attempt._id).lean();
+    assert.equal(persisted.attemptId, attempt.attemptId);
+    assert.equal(persisted.orderNumber, attempt.orderNumber);
+    assert.equal(persisted.customerId, attempt.customerId);
+  });
+
   it('excludes missing, null, and empty idempotency/reference values from partial indexes', async () => {
     for (const [index, value] of ['missing', null, ''].entries()) {
       const first = attemptData(`excluded-${index}-first`, {

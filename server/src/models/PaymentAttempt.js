@@ -170,12 +170,11 @@ paymentAttemptSchema.pre('validate', function validateMetadata() {
 // update predicate that encodes these same invariants.
 paymentAttemptSchema.pre(
   ['updateOne', 'updateMany', 'findOneAndUpdate', 'replaceOne', 'findOneAndReplace'],
-  function rejectIdentityUpdate(next) {
+  function rejectIdentityUpdate() {
     const update = this.getUpdate();
     if (IMMUTABLE_IDENTITY_FIELDS.some((field) => changedImmutableField(update, field))) {
-      return next(new Error('PaymentAttempt identity and ownership fields are immutable'));
+      throw new Error('PaymentAttempt identity and ownership fields are immutable');
     }
-    return next();
   }
 );
 
