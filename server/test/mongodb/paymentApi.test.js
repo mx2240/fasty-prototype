@@ -157,7 +157,7 @@ describe('MongoDB POST /api/v1/orders/:orderNumber/payment integration', () => {
 
     const replay = await pay(order.orderNumber, {
       token: customer.token,
-      body: { outcome: 'success' },
+      body: { outcome: 'success', paymentMethod: 'cash_on_delivery_simulated', expectedStateVersion: 0 },
       idempotencyKey: 'mongo-pay-idem-001'
     });
     assert.equal(replay.status, 200);
