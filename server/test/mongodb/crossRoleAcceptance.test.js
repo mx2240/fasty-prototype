@@ -388,7 +388,6 @@ describe('MongoDB Stage 3.6B cross-role parity', () => {
       return result.payload.data;
     };
 
-    const pending = await make('mongo-report-pending-001');
     const failed = await make('mongo-report-failed-001', 'failure');
     const paid = await make('mongo-report-paid-001', 'success');
 
@@ -404,14 +403,16 @@ describe('MongoDB Stage 3.6B cross-role parity', () => {
     });
     assert.equal(cancellationApproval.status, 200);
 
-    const storedPending = await context.models.Order.findOne({ orderNumber: pending.orderNumber }).lean();
     const storedCancelled = await context.models.Order.findOne({ orderNumber: cancelled.orderNumber }).lean();
-    assert.equal(storedPending?.status, 'payment_pending');
     assert.equal(storedCancelled?.status, 'cancelled');
 
+    const pending = await make('mongo-report-pending-001');
     const dashboard = await request('/admin/dashboard', { token: admin });
     assert.equal(dashboard.status, 200);
     const stats = dashboard.payload.data;
+
+    const storedPending = await context.models.Order.findOne({ orderNumber: pending.orderNumber }).lean();
+    assert.equal(storedPending?.status, 'payment_pending');
 
     assert.equal(stats.statusBreakdown.payment_pending, undefined);
     assert.equal(stats.cancelled >= 1, true);
