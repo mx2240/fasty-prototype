@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
 import { after, afterEach, before, describe, it } from 'node:test';
 
 process.env.NODE_ENV = 'test';
@@ -9,7 +10,11 @@ let createMongoIntegrationContext;
 let context;
 let server;
 let baseUrl;
+let WarehouseActivity;
+let InventoryMovement;
 const createdCustomerIds = new Set();
+const createdProductIds = new Set();
+const TEST_PRODUCT_STOCK = 10;
 
 async function request(path, { method = 'GET', body, token, idempotencyKey } = {}) {
   const headers = { Accept: 'application/json' };
@@ -51,9 +56,27 @@ async function registerCustomer(label) {
   return login.payload.data.token;
 }
 
+async function createTestProduct(label) {
+  const suffix = randomUUID();
+  const product = await context.models.Product.create({
+    name: `Mongo Acceptance ${label}`,
+    slug: `mongo-accept-${label}-${suffix}`,
+    category: 'Integration Tests',
+    unit: 'unit',
+    priceGhs: 10,
+    stock: TEST_PRODUCT_STOCK,
+    reserved: 0,
+    isActive: true
+  });
+  createdProductIds.add(product._id.toString());
+  return product;
+}
+
 before(async () => {
   ({ createMongoIntegrationContext } = await import('./helper.js'));
   context = await createMongoIntegrationContext();
+  ({ WarehouseActivity } = await import('../../src/models/WarehouseActivity.js'));
+  ({ InventoryMovement } = await import('../../src/models/InventoryMovement.js'));
   ({ createApp } = await import('../../src/app.js'));
   server = createApp().listen(0, '127.0.0.1');
   await new Promise((resolve) => server.once('listening', resolve));
@@ -67,22 +90,38 @@ after(async () => {
 
 afterEach(async () => {
   const customerIds = [...createdCustomerIds];
+  const productIds = [...createdProductIds];
   createdCustomerIds.clear();
-  if (!context || !customerIds.length) return;
+  createdProductIds.clear();
+  if (!context) return;
 
-  await context.models.PaymentAttempt.deleteMany({ customerId: { $in: customerIds } });
-  await context.models.CheckoutIdempotency.deleteMany({ customerId: { $in: customerIds } });
-  await context.models.Order.deleteMany({ customerId: { $in: customerIds } });
-  await context.models.User.deleteMany({ _id: { $in: customerIds } });
+  const ownedOrders = customerIds.length
+    ? await context.models.Order.find({ customerId: { $in: customerIds } }).select('orderNumber').lean()
+    : [];
+  const orderNumbers = ownedOrders.map((order) => order.orderNumber);
+  const activityFilters = [];
+  if (orderNumbers.length) activityFilters.push({ orderNumber: { $in: orderNumbers } });
+  if (productIds.length) activityFilters.push({ productId: { $in: productIds } });
+  if (activityFilters.length) await WarehouseActivity.deleteMany({ $or: activityFilters });
+
+  if (customerIds.length) {
+    await context.models.PaymentAttempt.deleteMany({ customerId: { $in: customerIds } });
+    await context.models.CheckoutIdempotency.deleteMany({ customerId: { $in: customerIds } });
+    await context.models.Order.deleteMany({ customerId: { $in: customerIds } });
+    await context.models.User.deleteMany({ _id: { $in: customerIds } });
+  }
+
+  if (productIds.length) {
+    await InventoryMovement.deleteMany({ productId: { $in: productIds } });
+    await context.models.Product.deleteMany({ _id: { $in: productIds } });
+  }
 });
 
 describe('MongoDB Stage 3.6B cross-role parity', () => {
   it('moves a real MongoDB prepaid order through payment, warehouse, admin and rider', async () => {
+    const item = await createTestProduct('cross');
     const customerToken = await registerCustomer('cross');
     const strangerToken = await registerCustomer('stranger');
-
-    const item = await context.models.Product.findOne({ slug: 'ripe-plantain' }).lean();
-    assert.ok(item, 'The seeded ripe-plantain product must exist');
     const productId = item._id.toString();
 
     const checkout = await request('/orders/prepaid', {
@@ -224,12 +263,14 @@ describe('MongoDB Stage 3.6B cross-role parity', () => {
     const mongoOrder = await context.models.Order.findOne({ orderNumber }).lean();
     assert.equal(mongoOrder.status, 'delivered');
     assert.equal(mongoOrder.inventoryReservation.state, 'committed');
-    assert.equal((await context.models.Product.findById(item._id).lean()).reserved, 0);
+    const fulfilledProduct = await context.models.Product.findById(item._id).lean();
+    assert.equal(fulfilledProduct.reserved, 0);
+    assert.equal(fulfilledProduct.stock, TEST_PRODUCT_STOCK - 1);
 
     const duplicate = await request(`/rider/deliveries/${orderNumber}/deliver`, {
       method: 'POST', token: rider, body: { pin: record.rider.deliveryPin }
     });
-    assert.equal([200, 409].includes(duplicate.status), true);
+    assert.equal(duplicate.status, 400);
 
     const history = await request('/orders/me', { token: customerToken });
     assert.equal(history.status, 200);
@@ -237,10 +278,9 @@ describe('MongoDB Stage 3.6B cross-role parity', () => {
   });
 
   it('covers MongoDB payment failure, duplicate checkout, cancellation approval and stale state', async () => {
+    const outOfStockProduct = await createTestProduct('failure');
     const customerToken = await registerCustomer('failure');
     const strangerToken = await registerCustomer('failure-stranger');
-    const outOfStockProduct = await context.models.Product.findOne({ slug: 'ripe-plantain' }).lean();
-    assert.ok(outOfStockProduct, 'The seeded ripe-plantain product must exist');
     const productId = outOfStockProduct._id.toString();
 
     const base = {
@@ -317,13 +357,15 @@ describe('MongoDB Stage 3.6B cross-role parity', () => {
     const storedCancel = await context.models.Order.findOne({ orderNumber: cancelNumber }).lean();
     assert.equal(storedCancel.status, 'cancelled');
     assert.equal(storedCancel.inventoryReservation.state, 'released');
+    const productAfterReleases = await context.models.Product.findById(outOfStockProduct._id).lean();
+    assert.equal(productAfterReleases.reserved, 0);
+    assert.equal(productAfterReleases.stock, TEST_PRODUCT_STOCK);
   });
 
   it('reports known MongoDB payment and fulfilment states through the dashboard', async () => {
+    const item = await createTestProduct('report');
     const customerToken = await registerCustomer('report');
     const admin = await demoLogin('admin.demo@fasty.example');
-    const item = await context.models.Product.findOne({ slug: 'ripe-plantain' }).lean();
-    assert.ok(item, 'The seeded ripe-plantain product must exist');
     const productId = item._id.toString();
 
     const make = async (key, outcome) => {
