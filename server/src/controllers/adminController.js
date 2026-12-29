@@ -27,7 +27,8 @@ async function computeDashboardStats() {
     if (Object.prototype.hasOwnProperty.call(statusBreakdown, order.status)) {
       statusBreakdown[order.status] += 1;
     }
-    if (order.status === 'placed') {
+    if (order.status === 'placed' && !['payment_pending', 'payment_failed'].includes(order.status)
+      && !['simulated_pending', 'simulated_failed'].includes(order.payment?.status)) {
       awaitingProcessing += 1;
     } else if (['confirmed', 'packing', 'out_for_delivery'].includes(order.status)) {
       inProgress += 1;
@@ -44,7 +45,9 @@ async function computeDashboardStats() {
 
   let revenue = 0;
   for (const order of orders) {
-    if (order.status !== 'cancelled') {
+    const unpaid = ['payment_pending', 'payment_failed'].includes(order.status)
+      || ['simulated_pending', 'simulated_failed'].includes(order.payment?.status);
+    if (order.status !== 'cancelled' && !unpaid) {
       revenue += Number(order.totalGhs) || 0;
     }
   }
@@ -54,7 +57,9 @@ async function computeDashboardStats() {
 
   const quantityByProduct = new Map();
   for (const order of orders) {
-    if (order.status === 'cancelled') continue;
+    const unpaid = ['payment_pending', 'payment_failed'].includes(order.status)
+      || ['simulated_pending', 'simulated_failed'].includes(order.payment?.status);
+    if (order.status === 'cancelled' || unpaid) continue;
     for (const item of order.items ?? []) {
       quantityByProduct.set(item.productId, (quantityByProduct.get(item.productId) || 0) + item.quantity);
     }

@@ -47,6 +47,11 @@ export const updateAdminOrderStatus = asyncHandler(async (req, res) => {
   if (status === 'cancelled') {
     throw badRequest('Use the cancellation request workflow to cancel an order');
   }
+  if (status === 'confirmed') {
+    const unpaid = ['payment_pending', 'payment_failed'].includes(order.status)
+      || ['simulated_pending', 'simulated_failed'].includes(order.payment?.status);
+    if (unpaid) throw badRequest('Unpaid or payment-failed orders cannot be manually confirmed');
+  }
   if (!isValidOrderStatusTransition(order.status, status)) {
     throw badRequest(`Invalid status transition from '${order.status}' to '${status}'`);
   }

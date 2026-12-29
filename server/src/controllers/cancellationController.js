@@ -3,26 +3,101 @@ import { warehouseRepository } from '../repositories/warehouseRepository.js';
 import { sendSuccess } from '../utils/ApiResponse.js';
 import { asyncHandler } from '../utils/asyncHandler.js';
 import { badRequest, conflict, notFound } from '../utils/ApiError.js';
+import { runInTransaction } from '../repositories/transaction.js';
+import { env } from '../config/env.js';
+import { memoryStore } from '../repositories/memoryStore.js';
+import { PaymentAttempt } from '../models/PaymentAttempt.js';
+import { Promotion } from '../models/Promotion.js';
+import { getActiveMongoSession, sessionOptions } from '../repositories/transactionSession.js';
 
-const finalize = async (order, actor, decisionNote = '') => {
+const finalize = async (order, actor, decisionNote = '') => runInTransaction(async () => {
   const now = new Date();
+  const paid = ['simulated_paid', 'verified_success', 'cod_collected'].includes(order.payment?.status);
+  const items = order.inventoryReservedAt && order.inventoryReservation?.state !== 'released'
+    ? order.items
+    : [];
+
+  let cancelledAttempt = null;
+  if (!paid) {
+    if (env.dbMode === 'mongodb') {
+      const session = getActiveMongoSession();
+      cancelledAttempt = await PaymentAttempt.findOne({
+        orderNumber: order.orderNumber,
+        status: 'simulated_pending',
+        isCurrent: true
+      }).session(session).lean();
+      await PaymentAttempt.updateOne(
+        { orderNumber: order.orderNumber, status: 'simulated_pending', isCurrent: true },
+        { $set: { status: 'simulated_failed', completedAt: now, failureReason: 'order_cancelled', isCurrent: false } },
+        { session, runValidators: true }
+      );
+    } else {
+      cancelledAttempt = memoryStore.paymentAttempts.find((item) =>
+        item.orderNumber === order.orderNumber && item.status === 'simulated_pending' && item.isCurrent
+      ) || null;
+      if (cancelledAttempt) Object.assign(cancelledAttempt, {
+        status: 'simulated_failed',
+        completedAt: now.toISOString(),
+        failureReason: 'order_cancelled',
+        isCurrent: false,
+        updatedAt: now.toISOString()
+      });
+    }
+  }
+
+  if (order.promotion?.promotionId) {
+    const promotionId = order.promotion.promotionId;
+    if (env.dbMode === 'mongodb') {
+      const result = await Promotion.updateOne(
+        { $or: [{ _id: promotionId }, { code: promotionId }] },
+        { $inc: { usageCount: -1 } },
+        sessionOptions(getActiveMongoSession())
+      );
+      if (result.matchedCount !== 1) throw badRequest('Unable to decrement promotion usage');
+    } else {
+      const promotion = memoryStore.promotions.find((item) => item.id === promotionId || item.code === promotionId);
+      if (!promotion) throw badRequest('Unable to decrement promotion usage');
+      promotion.usageCount = Math.max(0, Number(promotion.usageCount || 0) - 1);
+    }
+  }
+
+  const patch = {
+    status: 'cancelled',
+    inventoryReleasedAt: items.length ? now : order.inventoryReleasedAt,
+    'inventoryReservation.state': items.length ? 'released' : order.inventoryReservation?.state,
+    'inventoryReservation.releasedAt': items.length ? now : order.inventoryReservation?.releasedAt,
+    'cancellation.status': 'approved',
+    'cancellation.decidedBy': actor.id,
+    'cancellation.decidedAt': now,
+    'cancellation.decisionNote': decisionNote
+  };
+
+  if (!paid) {
+    if (!cancelledAttempt) {
+      patch['payment.status'] = 'simulated_failed';
+      patch['payment.lastOutcome'] = 'failure';
+      patch['payment.attemptedAt'] = now;
+      patch['payment.reference'] = '';
+      patch['payment.currentAttemptId'] = '';
+    } else {
+      patch['payment.status'] = 'simulated_failed';
+      patch['payment.reference'] = cancelledAttempt.paymentReference;
+      patch['payment.currentAttemptId'] = cancelledAttempt.attemptId;
+      patch['payment.lastOutcome'] = 'failure';
+      patch['payment.attemptedAt'] = now;
+    }
+  }
+
   const updated = await orderRepository.finalizeCancellationWithInventory({
     orderNumber: order.orderNumber,
-    items: order.inventoryReservedAt ? order.items : [],
+    items,
     filter: {
       status: 'cancellation_requested',
       'cancellation.status': 'pending',
       stateVersion: order.cancellation.requestVersion,
       inventoryCommittedAt: null
     },
-    patch: {
-      status: 'cancelled',
-      inventoryReleasedAt: order.inventoryReservedAt ? now : order.inventoryReleasedAt,
-      'cancellation.status': 'approved',
-      'cancellation.decidedBy': actor.id,
-      'cancellation.decidedAt': now,
-      'cancellation.decisionNote': decisionNote
-    }
+    patch
   });
   if (!updated) throw conflict('The order changed and is no longer eligible for cancellation approval');
   await warehouseRepository.activity({
@@ -32,7 +107,7 @@ const finalize = async (order, actor, decisionNote = '') => {
     user: actor
   });
   return updated;
-};
+});
 
 export const listRequests = asyncHandler(async (_req, res) => {
   const orders = await orderRepository.list();
@@ -56,7 +131,7 @@ export const decide = asyncHandler(async (req, res) => {
       message: 'Cancellation approved and inventory released'
     });
   }
-  const updated = await orderRepository.rejectCancellationSnapshot({
+  const updated = await runInTransaction(async () => orderRepository.rejectCancellationSnapshot({
     orderNumber,
     requestVersion: order.cancellation.requestVersion,
     patch: {
@@ -68,7 +143,7 @@ export const decide = asyncHandler(async (req, res) => {
       'cancellation.decidedAt': new Date(),
       'cancellation.decisionNote': note
     }
-  });
+  }));
   if (!updated) throw conflict('The order changed and the cancellation request is stale');
   await warehouseRepository.activity({
     orderNumber,

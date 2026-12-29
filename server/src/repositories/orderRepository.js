@@ -10,6 +10,7 @@ import {
   getActiveMongoSession,
   sessionOptions
 } from './transactionSession.js';
+import { getActiveTransactionContext, isActiveTransactionContext } from './transactionContext.js';
 
 const normalize = (doc, { includePickupPin = false } = {}) => {
   const obj = typeof doc.toObject === 'function' ? doc.toObject() : { ...doc };
@@ -112,19 +113,19 @@ export const orderRepository = {
   async requestCancellationSnapshot({
     orderNumber, requestedBy, requestedAt, reason, note, _skipOrderLock = false
   }) {
-    if (env.dbMode !== 'mongodb' && !_skipOrderLock) {
+    if (env.dbMode !== 'mongodb' && !_skipOrderLock && !isActiveTransactionContext(getActiveTransactionContext())) {
       return withOrderOperationLock(orderNumber, () => this.requestCancellationSnapshot({
         orderNumber, requestedBy, requestedAt, reason, note, _skipOrderLock: true
       }));
     }
     if (env.dbMode === 'mongodb') {
-      const current = await Order.findOne({ orderNumber }).lean();
+      const current = await applySession(Order.findOne({ orderNumber }), getActiveMongoSession()).lean();
       if (!current) throw notFound('Order not found');
       const requestVersion = (current.stateVersion || 0) + 1;
       const updated = await Order.findOneAndUpdate(
         {
           orderNumber,
-          status: { $in: ['placed', 'confirmed', 'packing'] },
+          status: { $in: ['placed', 'confirmed', 'packing', 'payment_pending'] },
           'cancellation.status': { $nin: ['pending', 'approved'] },
           stateVersion: current.stateVersion || 0
         },
@@ -150,7 +151,7 @@ export const orderRepository = {
 
     const record = memoryStore.orders.find((item) => item.orderNumber === orderNumber);
     if (!record) throw notFound('Order not found');
-    if (!['placed', 'confirmed', 'packing'].includes(record.status)
+    if (!['placed', 'confirmed', 'packing', 'payment_pending'].includes(record.status)
       || ['pending', 'approved'].includes(record.cancellation?.status)) return null;
     const previousLifecycleState = record.status;
     const requestVersion = (record.stateVersion || 0) + 1;
@@ -173,7 +174,7 @@ export const orderRepository = {
   },
 
   async rejectCancellationSnapshot({ orderNumber, requestVersion, patch, _skipOrderLock = false }) {
-    if (env.dbMode !== 'mongodb' && !_skipOrderLock) {
+    if (env.dbMode !== 'mongodb' && !_skipOrderLock && !isActiveTransactionContext(getActiveTransactionContext())) {
       return withOrderOperationLock(orderNumber, () => this.rejectCancellationSnapshot({
         orderNumber, requestVersion, patch, _skipOrderLock: true
       }));
@@ -187,7 +188,7 @@ export const orderRepository = {
           stateVersion: requestVersion
         },
         { $set: patch, $inc: { stateVersion: 1 } },
-        { new: true, runValidators: true }
+        { new: true, runValidators: true, ...sessionOptions(getActiveMongoSession()) }
       ).lean();
       return updated ? normalize(updated) : null;
     }
@@ -223,7 +224,7 @@ export const orderRepository = {
     _skipOrderLock = false
   }) {
     if (env.dbMode !== 'mongodb') {
-      if (!_skipOrderLock) {
+      if (!_skipOrderLock && !isActiveTransactionContext(getActiveTransactionContext())) {
         return withOrderOperationLock(orderNumber, () => this.finalizeCancellationWithInventory({
           orderNumber, items, filter, patch, _skipOrderLock: true
         }));
@@ -238,41 +239,35 @@ export const orderRepository = {
         return actual === expected || (expected === null && actual === undefined);
       });
       if (!matches || record.inventoryReleasedAt) return null;
-      const before = JSON.parse(JSON.stringify(record));
-      // Claim the decision before the first await so concurrent memory-mode
-      // approvals cannot both release the same reservation.
+      // Inside the memory transaction draft, concurrent approvals are serialized
+      // and any thrown failure freezes/discards the entire draft.
       record.cancellation = { ...(record.cancellation || {}), status: 'approving' };
-      try {
-        await inventoryRepository.release(items, { strict: true });
-        return await this.update(orderNumber, patch);
-      } catch (error) {
-        Object.assign(record, before);
-        throw error;
+      await inventoryRepository.release(items, { strict: true });
+      for (const [key, value] of Object.entries(patch)) {
+        const parts = key.split('.');
+        let target = record;
+        parts.slice(0, -1).forEach((part) => { target[part] = { ...(target[part] || {}) }; target = target[part]; });
+        target[parts.at(-1)] = value;
       }
+      record.stateVersion = (record.stateVersion || 0) + 1;
+      record.updatedAt = new Date().toISOString();
+      return normalize(record);
     }
 
-    const session = await mongoose.startSession();
-    let result = null;
-    try {
-      await session.withTransaction(async () => {
-        const updated = await Order.findOneAndUpdate(
-          {
-            orderNumber,
-            ...filter,
-            inventoryReleasedAt: { $in: [null] }
-          },
-          { $set: patch },
-          { new: true, runValidators: true, session }
-        ).lean();
+    const session = getActiveMongoSession();
+    if (!session) throw new Error('Cancellation approval requires an active transaction session');
+    const updated = await Order.findOneAndUpdate(
+      {
+        orderNumber,
+        ...filter,
+        inventoryReleasedAt: { $in: [null] }
+      },
+      { $set: patch, $inc: { stateVersion: 1 } },
+      { new: true, runValidators: true, ...sessionOptions(session) }
+    ).lean();
 
-        if (!updated) return;
-
-        await inventoryRepository.release(items, { session, strict: true });
-        result = normalize(updated);
-      });
-      return result;
-    } finally {
-      await session.endSession();
-    }
+    if (!updated) return null;
+    await inventoryRepository.release(items, { session, strict: true });
+    return normalize(updated);
   }
 };

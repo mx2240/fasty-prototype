@@ -6,6 +6,8 @@ import { memoryStore } from './memoryStore.js';
 import { inventoryRepository } from './inventoryRepository.js';
 import { badRequest, conflict, notFound } from '../utils/ApiError.js';
 import { generateQrReference, qrReferencesMatch } from '../utils/qr.js';
+import { runInTransaction } from './transaction.js';
+import { getActiveMongoSession, sessionOptions } from './transactionSession.js';
 
 const now = () => new Date().toISOString();
 const normalize = (doc) => {
@@ -60,6 +62,13 @@ async function generateUniqueBagQr() {
     if (!exists) return candidate;
   }
   throw conflict('Could not generate a unique delivery-bag QR reference. Please try again.');
+}
+
+async function commitInventoryForFinalFulfilment(order) {
+  if (!order.inventoryReservedAt || order.inventoryCommittedAt) return;
+  const state = order.inventoryReservation?.state;
+  if (state && state !== 'reserved') return;
+  await inventoryRepository.commit(order.items);
 }
 
 const stageLabel = (stage) => ({
@@ -394,54 +403,60 @@ export const warehouseRepository = {
       }
 
       const verifiedAt = new Date();
-      const updatedDoc = await Order.findOneAndUpdate(
-        {
-          orderNumber,
-          fulfilmentMethod: 'pickup',
-          status: { $nin: ['cancelled', 'delivered'] },
-          'warehouse.stage': 'ready_pickup',
-          'warehouse.pickupPin': submittedPin,
-          'warehouse.pickupPinUsedAt': null,
-          'warehouse.pickupVerifiedAt': null
-        },
-        {
-          $set: {
+      const updated = await runInTransaction(async () => {
+        const claimed = await Order.findOneAndUpdate(
+          {
+            orderNumber,
+            fulfilmentMethod: 'pickup',
+            status: { $nin: ['cancelled', 'delivered', 'cancellation_requested'] },
+            'cancellation.status': { $nin: ['pending', 'approved'] },
+            stateVersion: current.stateVersion || 0,
+            'warehouse.stage': 'ready_pickup',
+            'warehouse.pickupPin': submittedPin,
+            'warehouse.pickupPinUsedAt': null,
+            'warehouse.pickupVerifiedAt': null
+          },
+          { $set: {
+            'inventoryReservation.state': current.inventoryReservedAt && !current.inventoryCommittedAt
+              ? 'commit_pending'
+              : current.inventoryReservation?.state
+          } },
+          { new: true, runValidators: true, ...sessionOptions(getActiveMongoSession()) }
+        ).lean();
+        if (!claimed) {
+          const latest = await this.getOrder(orderNumber);
+          if (!latest) throw notFound('Order not found');
+          rejectCancelled(latest);
+          throw latest.warehouse.stage === 'collected' || latest.status === 'delivered'
+            ? badRequest('This customer pickup has already been verified')
+            : badRequest('The customer pickup PIN is incorrect');
+        }
+        if (current.inventoryReservedAt && !current.inventoryCommittedAt
+          && (!current.inventoryReservation?.state || current.inventoryReservation.state === 'reserved')) {
+          await inventoryRepository.commit(current.items);
+        }
+        const final = await Order.findOneAndUpdate(
+          {
+            orderNumber,
+            stateVersion: claimed.stateVersion,
+            'warehouse.stage': 'ready_pickup'
+          },
+          { $set: {
             status: 'delivered',
             'warehouse.stage': 'collected',
             'warehouse.pickupVerifiedBy': user.id,
             'warehouse.pickupVerifiedAt': verifiedAt,
             'warehouse.pickupPinUsedAt': verifiedAt,
             'warehouse.pickupPin': '',
-            inventoryCommittedAt: verifiedAt
-          },
-          $inc: { stateVersion: 1 }
-        },
-        { new: true, runValidators: true }
-      ).lean();
-      if (!updatedDoc) {
-        const latest = await this.getOrder(orderNumber);
-        if (!latest) throw notFound('Order not found');
-        rejectCancelled(latest);
-        if (latest.fulfilmentMethod !== 'pickup') {
-          throw badRequest('Pickup verification is only available for pickup orders');
-        }
-        if (
-          latest.warehouse.stage === 'collected'
-          || latest.status === 'delivered'
-          || latest.warehouse.pickupVerifiedAt
-          || latest.warehouse.pickupPinUsedAt
-        ) {
-          throw badRequest('This customer pickup has already been verified');
-        }
-        if (latest.warehouse.stage !== 'ready_pickup') {
-          throw badRequest('Order is not ready for customer pickup');
-        }
-        throw badRequest('The customer pickup PIN is incorrect');
-      }
-      if (!current.inventoryCommittedAt && current.inventoryReservedAt) {
-        await inventoryRepository.commit(current.items);
-      }
-      const updated = normalize(updatedDoc);
+            inventoryCommittedAt: verifiedAt,
+            'inventoryReservation.state': 'committed',
+            'inventoryReservation.committedAt': verifiedAt
+          }, $inc: { stateVersion: 1 } },
+          { new: true, runValidators: true, ...sessionOptions(getActiveMongoSession()) }
+        ).lean();
+        if (!final) throw conflict('The pickup changed before inventory commitment completed');
+        return normalize(final);
+      });
       await this.activity({
         orderNumber,
         type: 'pickup_completed',
@@ -451,7 +466,8 @@ export const warehouseRepository = {
       return updated;
     }
 
-    // Memory mode: validate and mutate synchronously so concurrent requests cannot both win.
+    // Memory mode: run through the isolated transaction draft so inventory and order changes roll back together.
+    return runInTransaction(async () => {
     const record = memoryStore.orders.find((order) => order.orderNumber === orderNumber);
     if (!record) throw notFound('Order not found');
     const current = normalize(record);
@@ -477,6 +493,11 @@ export const warehouseRepository = {
 
     const verifiedAt = new Date();
     const verifiedAtIso = verifiedAt.toISOString();
+    if (record.inventoryReservedAt && !record.inventoryCommittedAt
+      && (!record.inventoryReservation?.state || record.inventoryReservation.state === 'reserved')) {
+      record.inventoryReservation = { ...(record.inventoryReservation || {}), state: 'commit_pending' };
+      await inventoryRepository.commit(record.items);
+    }
     record.warehouse = {
       ...record.warehouse,
       stage: 'collected',
@@ -487,13 +508,14 @@ export const warehouseRepository = {
     };
     record.status = 'delivered';
     record.inventoryCommittedAt = verifiedAtIso;
+    record.inventoryReservation = {
+      ...(record.inventoryReservation || {}),
+      state: 'committed',
+      committedAt: verifiedAtIso
+    };
     record.stateVersion = (record.stateVersion || 0) + 1;
     record.updatedAt = verifiedAtIso;
-    const shouldCommitInventory = !current.inventoryCommittedAt && Boolean(current.inventoryReservedAt);
     const updated = normalize(record);
-    if (shouldCommitInventory) {
-      await inventoryRepository.commit(updated.items);
-    }
     await this.activity({
       orderNumber,
       type: 'pickup_completed',
@@ -501,6 +523,7 @@ export const warehouseRepository = {
       user
     });
     return updated;
+    });
   },
 
   async handover(orderNumber, user) {

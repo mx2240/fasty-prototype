@@ -7,6 +7,8 @@ import { warehouseRepository } from './warehouseRepository.js';
 import { inventoryRepository } from './inventoryRepository.js';
 import { badRequest, conflict, forbidden, notFound } from '../utils/ApiError.js';
 import { qrReferencesMatch } from '../utils/qr.js';
+import { runInTransaction } from './transaction.js';
+import { getActiveMongoSession, sessionOptions } from './transactionSession.js';
 
 const normalize = (doc) => {
   if (!doc) return null;
@@ -321,15 +323,66 @@ export const riderRepository = {
       throw badRequest('Delivery must be collected before confirmation');
     }
     if (order.rider.deliveryPin !== submittedPin) throw badRequest('The simulated delivery PIN is incorrect');
-    if (!order.inventoryCommittedAt && order.inventoryReservedAt) {
-      await inventoryRepository.commit(order.items);
-    }
-    const updated = await this.save(orderNumber, {
-      status: 'delivered',
-      'rider.status': 'delivered',
-      'rider.deliveredAt': new Date(),
-      'rider.deliveryPinUsedAt': new Date(),
-      inventoryCommittedAt: new Date()
+    const deliveredAt = new Date();
+    const updated = await runInTransaction(async () => {
+      if (env.dbMode === 'mongodb') {
+        const session = getActiveMongoSession();
+        const claimed = await Order.findOneAndUpdate(
+          {
+            orderNumber,
+            stateVersion: order.stateVersion || 0,
+            status: 'out_for_delivery',
+            'rider.riderId': riderId,
+            'rider.status': 'collected',
+            'cancellation.status': { $nin: ['pending', 'approved'] }
+          },
+          { $set: {
+            'inventoryReservation.state': order.inventoryReservedAt && !order.inventoryCommittedAt
+              ? 'commit_pending'
+              : (order.inventoryReservation?.state || 'committed')
+          } },
+          { new: true, runValidators: true, ...sessionOptions(session) }
+        ).lean();
+        if (!claimed) throw conflict('Delivery changed before confirmation could be claimed');
+        if (order.inventoryReservedAt && !order.inventoryCommittedAt
+          && (!order.inventoryReservation?.state || order.inventoryReservation.state === 'reserved')) {
+          await inventoryRepository.commit(order.items);
+        }
+        const final = await Order.findOneAndUpdate(
+          { orderNumber, stateVersion: claimed.stateVersion },
+          { $set: {
+            status: 'delivered',
+            'rider.status': 'delivered',
+            'rider.deliveredAt': deliveredAt,
+            'rider.deliveryPinUsedAt': deliveredAt,
+            inventoryCommittedAt: deliveredAt,
+            'inventoryReservation.state': 'committed',
+            'inventoryReservation.committedAt': deliveredAt
+          }, $inc: { stateVersion: 1 } },
+          { new: true, runValidators: true, ...sessionOptions(session) }
+        ).lean();
+        if (!final) throw conflict('Delivery changed before inventory commitment completed');
+        return normalize(final);
+      }
+
+      const record = memoryStore.orders.find((item) => item.orderNumber === orderNumber);
+      if (!record || record.stateVersion !== (order.stateVersion || 0)
+        || record.status !== 'out_for_delivery' || record.rider?.riderId !== riderId
+        || record.rider?.status !== 'collected') throw conflict('Delivery changed before confirmation could be claimed');
+      if (record.inventoryReservedAt && !record.inventoryCommittedAt
+        && (!record.inventoryReservation?.state || record.inventoryReservation.state === 'reserved')) {
+        record.inventoryReservation = { ...(record.inventoryReservation || {}), state: 'commit_pending' };
+        await inventoryRepository.commit(record.items);
+      }
+      record.status = 'delivered';
+      record.rider.status = 'delivered';
+      record.rider.deliveredAt = deliveredAt.toISOString();
+      record.rider.deliveryPinUsedAt = deliveredAt.toISOString();
+      record.inventoryCommittedAt = deliveredAt.toISOString();
+      record.inventoryReservation = { ...(record.inventoryReservation || {}), state: 'committed', committedAt: deliveredAt.toISOString() };
+      record.stateVersion = (record.stateVersion || 0) + 1;
+      record.updatedAt = deliveredAt.toISOString();
+      return normalize(record);
     });
     await warehouseRepository.activity({
       orderNumber,

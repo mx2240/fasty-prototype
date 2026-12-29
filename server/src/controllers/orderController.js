@@ -496,7 +496,7 @@ export const cancelOrderSchema = z.object({
   })
 });
 
-const directCancellationStatuses = new Set(['placed', 'confirmed']);
+const directCancellationStatuses = new Set(['placed', 'confirmed', 'payment_pending']);
 const processingStages = new Set(['picking', 'picked', 'packing', 'packed', 'ready_dispatch', 'ready_pickup']);
 
 async function loadOwnedOrder(orderNumber, user) {
