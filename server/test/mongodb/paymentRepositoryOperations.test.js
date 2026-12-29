@@ -49,7 +49,13 @@ async function makeOrder({ productCount = 1 } = {}) {
     subtotalGhs: productCount * 20,
     deliveryFeeGhs: 0,
     totalGhs: productCount * 20,
-    status: 'placed',
+    status: 'payment_pending',
+    payment: {
+      method: 'momo_mtn_simulated',
+      status: 'simulated_pending',
+      reference: '',
+      simulated: true
+    },
     inventoryReservation: { state: 'reserved' }
   });
   return { order, products };
