@@ -64,6 +64,24 @@ export function clearPaymentRecovery(customerId) {
   }
 }
 
+export function clearCheckoutRecovery(customerId, setCheckoutIdempotencyKey) {
+  clearPaymentRecovery(customerId);
+  setCheckoutIdempotencyKey('');
+}
+
+export function selectCheckoutAttempt({
+  checkoutIdempotencyKey,
+  recovery,
+  payload,
+  createKey = createRecoveryCheckoutKey
+}) {
+  const replayingCheckout = !recovery?.orderNumber && Boolean(recovery?.checkoutPayload);
+  return {
+    key: recovery?.checkoutKey || checkoutIdempotencyKey || createKey(),
+    payload: replayingCheckout ? recovery.checkoutPayload : payload
+  };
+}
+
 export function createRecoveryCheckoutKey() {
   const randomPart = typeof crypto !== 'undefined' && crypto.randomUUID
     ? crypto.randomUUID().replaceAll('-', '')

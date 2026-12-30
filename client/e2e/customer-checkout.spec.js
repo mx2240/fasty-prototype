@@ -359,7 +359,60 @@ test('6. legacy simulated COD checkout still completes without a prepaid payment
   await expect(page.getByRole('heading', { name: /awaiting simulated payment/i })).toBeVisible();
 });
 
-test('7. refresh, API timeouts, server errors, and retries preserve idempotency keys', async ({ page }) => {
+test('7. failed payment then edited checkout creates a new order with a new checkout key', async ({ page }) => {
+  const requests = captureCheckoutRequests(page);
+  await startCheckout(page);
+  await submitOutcome(page, 'failure');
+  await expect(page.getByText(/simulated payment failed/i)).toBeVisible();
+
+  const firstCheckout = requests.find((request) => request.pathname.endsWith('/orders/prepaid'));
+  expect(firstCheckout?.idempotencyKey).toBeTruthy();
+  expect(await readRecovery(page)).toBeNull();
+  const failedOrder = await Order.findOne({ 'items.productId': productId.toString() }).lean();
+  expect(failedOrder).toBeTruthy();
+  expect(failedOrder.payment.status).toBe('simulated_failed');
+  createdOrderNumbers.add(failedOrder.orderNumber);
+
+  await page.locator('#customerName').fill('Updated Browser Test Customer');
+  await submitOutcome(page, 'success');
+  await expect(page.getByRole('heading', { name: /simulated payment was successful/i })).toBeVisible();
+  const successfulOrderNumber = await confirmationOrderNumber(page);
+  createdOrderNumbers.add(successfulOrderNumber);
+  expect(successfulOrderNumber).not.toBe(failedOrder.orderNumber);
+
+  const checkoutRequests = requests.filter((request) => request.pathname.endsWith('/orders/prepaid'));
+  expect(checkoutRequests).toHaveLength(2);
+  expect(checkoutRequests[1].idempotencyKey).not.toBe(firstCheckout.idempotencyKey);
+  expect(checkoutRequests[1].body.customerName).toBe('Updated Browser Test Customer');
+  const successfulOrder = await persistedOrder(successfulOrderNumber);
+  expect(successfulOrder.payment.status).toBe('simulated_paid');
+});
+
+test('8. two consecutive successful orders in one browser session use different checkout keys', async ({ page }) => {
+  const requests = captureCheckoutRequests(page);
+  await startCheckout(page);
+  await submitOutcome(page, 'success');
+  await expect(page.getByRole('heading', { name: /simulated payment was successful/i })).toBeVisible();
+  const firstOrderNumber = await confirmationOrderNumber(page);
+  createdOrderNumbers.add(firstOrderNumber);
+
+  await startCheckout(page);
+  await submitOutcome(page, 'success');
+  await expect(page.getByRole('heading', { name: /simulated payment was successful/i })).toBeVisible();
+  const secondOrderNumber = await confirmationOrderNumber(page);
+  createdOrderNumbers.add(secondOrderNumber);
+  expect(secondOrderNumber).not.toBe(firstOrderNumber);
+
+  const checkoutRequests = requests.filter((request) => request.pathname.endsWith('/orders/prepaid'));
+  expect(checkoutRequests).toHaveLength(2);
+  expect(checkoutRequests[0].idempotencyKey).toBeTruthy();
+  expect(checkoutRequests[1].idempotencyKey).toBeTruthy();
+  expect(checkoutRequests[1].idempotencyKey).not.toBe(checkoutRequests[0].idempotencyKey);
+  await expectOrderCounts(firstOrderNumber, { attempts: 1 });
+  await expectOrderCounts(secondOrderNumber, { attempts: 1 });
+});
+
+test('9. refresh, API timeouts, server errors, and retries preserve idempotency keys', async ({ page }) => {
   const requests = captureCheckoutRequests(page);
   const paymentResponses = [];
   page.on('response', async (response) => {

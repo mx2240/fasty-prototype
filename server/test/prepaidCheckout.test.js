@@ -267,6 +267,50 @@ describe('prepaid checkout creation, canonical hashing and idempotency', () => {
     assert.equal(product('prd-rice').reserved, reservedRice + 1);
   });
 
+  it('returns 409 for same-key item, address, and fulfilment changes', async () => {
+    const scenarios = [
+      {
+        label: 'items',
+        original: prepaidBody({ items: [{ productId: 'prd-plantain', quantity: 1 }] }),
+        changed: prepaidBody({ items: [{ productId: 'prd-plantain', quantity: 2 }] })
+      },
+      {
+        label: 'address',
+        original: prepaidBody({
+          fulfilmentMethod: 'delivery',
+          deliveryArea: 'Adum, Kumasi',
+          deliveryAddress: 'Fictional Street 1'
+        }),
+        changed: prepaidBody({
+          fulfilmentMethod: 'delivery',
+          deliveryArea: 'Adum, Kumasi',
+          deliveryAddress: 'Fictional Street 2'
+        })
+      },
+      {
+        label: 'fulfilment',
+        original: prepaidBody({
+          fulfilmentMethod: 'delivery',
+          deliveryArea: 'Adum, Kumasi',
+          deliveryAddress: 'Fictional Street 1'
+        }),
+        changed: prepaidBody({ fulfilmentMethod: 'pickup' })
+      }
+    ];
+
+    for (const [index, scenario] of scenarios.entries()) {
+      const customer = await registerCustomer(`changed-${scenario.label}`);
+      const key = `changed-payload-${index}-key`;
+      const first = await checkout(customer.token, scenario.original, key);
+      assert.equal(first.status, 201, `${scenario.label}: ${first.text}`);
+      const mismatch = await checkout(customer.token, scenario.changed, key);
+      assert.equal(mismatch.status, 409, `${scenario.label}: ${mismatch.text}`);
+      assert.match(mismatch.payload.error.message, /different request payload/i);
+      assert.equal(memoryStore.orders.filter((order) => order.customerId === customer.user.id).length, 1);
+      assert.equal(memoryStore.checkoutIdempotency.filter((record) => record.customerId === customer.user.id).length, 1);
+    }
+  });
+
   it('canonicalizes ID and slug aliases and succeeds for exactly 20 combined units', async () => {
     const customer = await registerCustomer('limit-success');
     const admin = await demoLogin('admin.demo@fasty.example');

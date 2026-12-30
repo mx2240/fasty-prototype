@@ -42,10 +42,10 @@ import {
 import { rememberOrder } from '../utils/orderStorage.js';
 import { runWithSubmittingState } from '../utils/submissionState.js';
 import {
-  clearPaymentRecovery,
-  createRecoveryCheckoutKey,
+  clearCheckoutRecovery,
   createRecoveryPaymentKey,
   readPaymentRecovery,
+  selectCheckoutAttempt,
   storePaymentRecovery,
   updatePaymentRecovery
 } from '../utils/paymentRecovery.js';
@@ -191,7 +191,7 @@ export function CheckoutPage() {
           });
           if (order?.payment?.status === 'simulated_paid' || order?.payment?.status === 'simulated_failed') {
             rememberOrder(order.orderNumber);
-            clearPaymentRecovery(demoUser.id);
+            clearCheckoutRecovery(demoUser.id, setCheckoutIdempotencyKey);
             setPaymentOutcome({
               outcome: order.payment.status === 'simulated_paid' ? 'success' : 'failure',
               status: order.payment.status
@@ -280,12 +280,13 @@ export function CheckoutPage() {
         }
 
         const existingRecovery = readPaymentRecovery(demoUser.id);
-        const prepaidPayload = !existingRecovery?.orderNumber && existingRecovery?.checkoutPayload
-          ? existingRecovery.checkoutPayload
-          : payload;
-        let stableCheckoutKey = checkoutIdempotencyKey
-          || existingRecovery?.checkoutKey
-          || createRecoveryCheckoutKey();
+        const checkoutAttempt = selectCheckoutAttempt({
+          checkoutIdempotencyKey,
+          recovery: existingRecovery,
+          payload
+        });
+        const prepaidPayload = checkoutAttempt.payload;
+        const stableCheckoutKey = checkoutAttempt.key;
         setCheckoutIdempotencyKey(stableCheckoutKey);
         setCheckoutRecoveryPending(!existingRecovery?.orderNumber);
         storePaymentRecovery(demoUser.id, {
@@ -337,7 +338,7 @@ export function CheckoutPage() {
         }
 
         if (order.payment?.status === 'simulated_paid' || order.payment?.status === 'simulated_failed') {
-          clearPaymentRecovery(demoUser.id);
+          clearCheckoutRecovery(demoUser.id, setCheckoutIdempotencyKey);
           setRecoveryOrder(order);
           setPaymentOutcome({
             outcome: order.payment.status === 'simulated_paid' ? 'success' : 'failure',
@@ -424,7 +425,7 @@ export function CheckoutPage() {
         if (status === 'simulated_paid') {
           clearCart();
           rememberOrder(order.orderNumber);
-          clearPaymentRecovery(demoUser.id);
+          clearCheckoutRecovery(demoUser.id, setCheckoutIdempotencyKey);
           notify('Simulated payment successful', 'success');
           navigate(`/orders/${encodeURIComponent(order.orderNumber)}/confirmation`);
         } else if (status === 'simulated_pending') {
@@ -443,7 +444,7 @@ export function CheckoutPage() {
           setPaymentOutcome({ outcome: 'pending', status: statusResult.data?.status || 'simulated_pending' });
         } else if (status === 'simulated_failed') {
           rememberOrder(order.orderNumber);
-          clearPaymentRecovery(demoUser.id);
+          clearCheckoutRecovery(demoUser.id, setCheckoutIdempotencyKey);
           notify('Simulated payment failed', 'error');
           setRecoveryOrder(order);
         }

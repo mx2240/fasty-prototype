@@ -4,11 +4,12 @@ import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
-  clearPaymentRecovery,
+  clearCheckoutRecovery,
   createRecoveryCheckoutKey,
   createRecoveryPaymentKey,
   paymentRecoveryKey,
   readPaymentRecovery,
+  selectCheckoutAttempt,
   storePaymentRecovery,
   updatePaymentRecovery
 } from '../src/utils/paymentRecovery.js';
@@ -135,7 +136,7 @@ test('explicit pending-payment resolutions receive stable, distinct operation ke
   assert.ok(successKey.length <= 120);
 });
 
-test('terminal cleanup removes the customer-scoped recovery record', () => {
+test('terminal cleanup removes recovery and resets the in-memory checkout key', () => {
   installSessionStorage();
   const customerId = 'customer-demo-3';
   storePaymentRecovery(customerId, {
@@ -145,8 +146,107 @@ test('terminal cleanup removes the customer-scoped recovery record', () => {
     stateVersion: 1,
     phase: 'terminal'
   });
-  clearPaymentRecovery(customerId);
+  let checkoutKey = 'checkout-key-87654321';
+  clearCheckoutRecovery(customerId, (next) => { checkoutKey = next; });
   assert.equal(readPaymentRecovery(customerId), null);
+  assert.equal(checkoutKey, '');
+});
+
+test('failed payment cleanup followed by edited details creates a new checkout key', () => {
+  installSessionStorage();
+  const customerId = 'customer-failed-payment';
+  const oldKey = 'checkout-failed-payment-123';
+  storePaymentRecovery(customerId, {
+    checkoutKey: oldKey,
+    orderNumber: 'FST-20261229-ABC123',
+    paymentOutcome: 'failure',
+    phase: 'terminal'
+  });
+
+  let checkoutKey = oldKey;
+  clearCheckoutRecovery(customerId, (next) => { checkoutKey = next; });
+  const editedPayload = { customerName: 'Updated Customer', items: [{ productId: 'prd-rice', quantity: 2 }] };
+  const attempt = selectCheckoutAttempt({
+    checkoutIdempotencyKey: checkoutKey,
+    recovery: readPaymentRecovery(customerId),
+    payload: editedPayload,
+    createKey: () => 'checkout-new-after-failure-456'
+  });
+
+  assert.equal(attempt.key, 'checkout-new-after-failure-456');
+  assert.deepEqual(attempt.payload, editedPayload);
+});
+
+test('terminal failed order discovered during recovery resets key before a new checkout', () => {
+  installSessionStorage();
+  const customerId = 'customer-recovered-failure';
+  const oldKey = 'checkout-recovered-failure-123';
+  storePaymentRecovery(customerId, {
+    checkoutKey: oldKey,
+    orderNumber: 'FST-20261229-DEF456',
+    paymentOutcome: 'failure',
+    phase: 'terminal'
+  });
+  let checkoutKey = oldKey;
+
+  // Mirrors terminal recovery discovery in CheckoutPage before a later submission.
+  clearCheckoutRecovery(customerId, (next) => { checkoutKey = next; });
+  const attempt = selectCheckoutAttempt({
+    checkoutIdempotencyKey: checkoutKey,
+    recovery: readPaymentRecovery(customerId),
+    payload: { customerName: 'Next Order' },
+    createKey: () => 'checkout-after-terminal-recovery-789'
+  });
+  assert.equal(attempt.key, 'checkout-after-terminal-recovery-789');
+});
+
+test('timeout retry and active checkout recovery reuse the original key and immutable payload', () => {
+  const originalPayload = {
+    customerName: 'Original Customer',
+    deliveryAddress: 'Original sample address',
+    items: [{ productId: 'prd-plantain', quantity: 1 }]
+  };
+  const recovery = {
+    checkoutKey: 'checkout-timeout-original-123',
+    checkoutPayload: originalPayload,
+    orderNumber: ''
+  };
+  const editedLivePayload = {
+    customerName: 'Edited Customer',
+    deliveryAddress: 'Different address',
+    items: [{ productId: 'prd-rice', quantity: 3 }]
+  };
+  const attempt = selectCheckoutAttempt({
+    checkoutIdempotencyKey: recovery.checkoutKey,
+    recovery,
+    payload: editedLivePayload,
+    createKey: () => 'unexpected-new-key'
+  });
+
+  assert.equal(attempt.key, recovery.checkoutKey);
+  assert.equal(attempt.payload, originalPayload);
+  assert.deepEqual(attempt.payload, originalPayload);
+});
+
+test('successful checkout cleanup makes the next checkout use a distinct key', () => {
+  installSessionStorage();
+  const customerId = 'customer-consecutive-success';
+  const previousKey = 'checkout-success-previous-123';
+  storePaymentRecovery(customerId, {
+    checkoutKey: previousKey,
+    orderNumber: 'FST-20261229-987ABC',
+    phase: 'terminal'
+  });
+  let checkoutKey = previousKey;
+  clearCheckoutRecovery(customerId, (next) => { checkoutKey = next; });
+  const next = selectCheckoutAttempt({
+    checkoutIdempotencyKey: checkoutKey,
+    recovery: readPaymentRecovery(customerId),
+    payload: { items: [{ productId: 'prd-plantain', quantity: 1 }] },
+    createKey: () => 'checkout-success-next-456'
+  });
+  assert.notEqual(next.key, previousKey);
+  assert.equal(next.key, 'checkout-success-next-456');
 });
 
 test('checkout source has no hardcoded success and exposes three explicit outcomes', () => {
@@ -168,7 +268,7 @@ test('checkout source reuses persisted checkout and payment keys and cleans term
 
   assert.match(source, /readPaymentRecovery/);
   assert.match(source, /existingRecovery\?\.orderNumber/);
-  assert.match(source, /createRecoveryCheckoutKey/);
+  assert.match(source, /selectCheckoutAttempt/);
   assert.match(source, /createRecoveryPaymentKey/);
-  assert.match(source, /clearPaymentRecovery/);
+  assert.match(source, /clearCheckoutRecovery/);
 });
