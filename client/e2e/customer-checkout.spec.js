@@ -363,7 +363,7 @@ test('7. failed payment then edited checkout creates a new order with a new chec
   const requests = captureCheckoutRequests(page);
   await startCheckout(page);
   await submitOutcome(page, 'failure');
-  await expect(page.getByText(/simulated payment failed/i)).toBeVisible();
+  await expect(page.getByRole('alert').filter({ hasText: 'The simulated payment failed.' })).toBeVisible();
 
   const firstCheckout = requests.find((request) => request.pathname.endsWith('/orders/prepaid'));
   expect(firstCheckout?.idempotencyKey).toBeTruthy();
