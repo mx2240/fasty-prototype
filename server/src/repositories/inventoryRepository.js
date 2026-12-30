@@ -5,6 +5,13 @@ import { InventoryMovement } from '../models/InventoryMovement.js';
 import { memoryStore } from './memoryStore.js';
 import { productView } from '../utils/availability.js';
 import { badRequest, notFound } from '../utils/ApiError.js';
+import {
+  applySession,
+  getActiveMongoSession,
+  isInActiveTransaction,
+  resolveMongoSession,
+  sessionOptions
+} from './transactionSession.js';
 
 const toNumber = (value, fallback) => {
   if (value === null || value === undefined || value === '') return fallback;
@@ -18,9 +25,14 @@ const normalizeMovement = (doc) => {
 };
 
 const findProductRecord = (id) => memoryStore.products.find((p) => p.id === id || p.slug === id) || null;
+const isObjectId = (value) => /^[a-f\d]{24}$/i.test(String(value));
+const productFilter = (id) => (isObjectId(id)
+  ? { $or: [{ _id: id }, { slug: id }] }
+  : { slug: id });
 
 export const inventoryRepository = {
-  async reserve(items = []) {
+  async reserve(items = [], { session } = {}) {
+    const activeSession = resolveMongoSession(session);
     const reservations = [];
     try {
       for (const item of items) {
@@ -29,11 +41,11 @@ export const inventoryRepository = {
         if (env.dbMode === 'mongodb') {
           const product = await Product.findOneAndUpdate(
             {
-              $or: [{ _id: item.productId }, { slug: item.productId }],
+              ...productFilter(item.productId),
               $expr: { $gte: [{ $subtract: ['$stock', '$reserved'] }, quantity] }
             },
             { $inc: { reserved: quantity } },
-            { new: true, runValidators: true }
+            { new: true, runValidators: true, ...sessionOptions(activeSession) }
           );
           if (!product) throw badRequest(`Insufficient available stock for ${item.name || item.productId}`);
           reservations.push({ productId: String(product._id), quantity });
@@ -48,30 +60,40 @@ export const inventoryRepository = {
       }
       return reservations;
     } catch (error) {
-      if (reservations.length) await this.release(reservations);
+      // Inside a transaction the surrounding rollback restores earlier draft
+      // updates (memory) or aborts the session (MongoDB). Outside one, release
+      // any partial reservations before surfacing the failure.
+      if (reservations.length && !isInActiveTransaction()) {
+        await this.release(reservations, { session: activeSession });
+      }
       throw error;
     }
   },
 
   async release(items = [], { session, strict = false } = {}) {
+    const activeSession = resolveMongoSession(session);
     for (const item of items) {
       const quantity = Number(item.quantity);
       if (!Number.isInteger(quantity) || quantity < 1) continue;
       if (env.dbMode === 'mongodb') {
         const result = await Product.updateOne(
           {
-            $or: [{ _id: item.productId }, { slug: item.productId }],
+            ...productFilter(item.productId),
             reserved: { $gte: quantity }
           },
           { $inc: { reserved: -quantity } },
-          session ? { session } : {}
+          sessionOptions(activeSession)
         );
         if (result.matchedCount !== 1 && strict) {
           throw badRequest(`Unable to release inventory for ${item.name || item.productId}`);
         }
       } else {
         const product = findProductRecord(item.productId);
-        if (product) product.reserved = Math.max(0, toNumber(product.reserved, 0) - quantity);
+        if (!product || toNumber(product.reserved, 0) < quantity) {
+          if (strict) throw badRequest(`Unable to release inventory for ${item.name || item.productId}`);
+          continue;
+        }
+        product.reserved -= quantity;
       }
     }
   },
@@ -80,7 +102,8 @@ export const inventoryRepository = {
    * Converts a reservation into fulfilled stock. Picked quantities reduce stock;
    * any reserved quantity that was not picked is released without reducing stock.
    */
-  async commit(items = []) {
+  async commit(items = [], { session } = {}) {
+    const activeSession = resolveMongoSession(session);
     for (const item of items) {
       const reservedQuantity = Number(item.quantity);
       const fulfilledQuantity = Math.max(0, Math.min(
@@ -93,12 +116,12 @@ export const inventoryRepository = {
       if (env.dbMode === 'mongodb') {
         const product = await Product.findOneAndUpdate(
           {
-            $or: [{ _id: item.productId }, { slug: item.productId }],
+            ...productFilter(item.productId),
             reserved: { $gte: reservedQuantity },
             stock: { $gte: fulfilledQuantity }
           },
           { $inc: { stock: -fulfilledQuantity, reserved: -reservedQuantity } },
-          { new: true, runValidators: true }
+          { new: true, runValidators: true, ...sessionOptions(activeSession) }
         );
         if (!product) throw badRequest(`Unable to commit inventory for ${item.name || item.productId}`);
       } else {
@@ -120,7 +143,8 @@ export const inventoryRepository = {
    */
   async list({ search } = {}) {
     if (env.dbMode === 'mongodb') {
-      const docs = await Product.find({}).lean();
+      const query = applySession(Product.find({}), getActiveMongoSession());
+      const docs = await query.lean();
       return docs
         .filter((p) => !search || matchesSearch(p, search.trim().toLowerCase()))
         .map(productView);
@@ -151,9 +175,13 @@ export const inventoryRepository = {
       throw badRequest('Quantity must be a whole number');
     }
 
+    const activeSession = getActiveMongoSession();
     let target = null;
     if (env.dbMode === 'mongodb') {
-      target = await Product.findOne({ $or: [{ _id: productId }, { slug: productId }] });
+      target = await applySession(
+        Product.findOne(productFilter(productId)),
+        activeSession
+      );
     } else {
       target = findProductRecord(productId);
     }
@@ -171,7 +199,7 @@ export const inventoryRepository = {
 
     target.stock = newStock;
     if (env.dbMode === 'mongodb') {
-      await target.save();
+      await target.save(activeSession ? { session: activeSession } : undefined);
     }
 
     const resolvedProductId = String(target.id ?? target._id ?? productId);
@@ -185,7 +213,11 @@ export const inventoryRepository = {
     };
 
     if (env.dbMode === 'mongodb') {
-      await InventoryMovement.create(movement);
+      if (activeSession) {
+        await InventoryMovement.create([movement], { session: activeSession });
+      } else {
+        await InventoryMovement.create(movement);
+      }
     } else {
       memoryStore.inventoryMovements.push({
         ...movement,
@@ -201,7 +233,11 @@ export const inventoryRepository = {
     const product = await this.findProduct(productId);
     if (!product) throw notFound('Product not found');
     if (env.dbMode === 'mongodb') {
-      const docs = await InventoryMovement.find({ productId }).sort({ createdAt: -1 }).lean();
+      const query = applySession(
+        InventoryMovement.find({ productId }).sort({ createdAt: -1 }),
+        getActiveMongoSession()
+      );
+      const docs = await query.lean();
       return docs.map(normalizeMovement);
     }
     return memoryStore.inventoryMovements
@@ -212,7 +248,11 @@ export const inventoryRepository = {
 
   async findProduct(id) {
     if (env.dbMode === 'mongodb') {
-      const doc = await Product.findOne({ $or: [{ _id: id }, { slug: id }] }).lean();
+      const query = applySession(
+        Product.findOne(productFilter(id)),
+        getActiveMongoSession()
+      );
+      const doc = await query.lean();
       return doc ? productView(doc) : null;
     }
     const product = findProductRecord(id);

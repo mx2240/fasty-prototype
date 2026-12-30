@@ -19,6 +19,7 @@ export function useApi(fetcher, deps = [], { pollInterval = 0 } = {}) {
   const [data, setData] = useState(null);
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState(null);
+  const [errorObject, setErrorObject] = useState(null);
   const dataRef = useRef(null);
   const requestGateRef = useRef(createRequestGate());
 
@@ -27,15 +28,21 @@ export function useApi(fetcher, deps = [], { pollInterval = 0 } = {}) {
     if (!background) {
       setIsLoading(true);
       setError(null);
+      setErrorObject(null);
     }
     try {
       const result = await fetcher();
       dataRef.current = result.data;
       setData(result.data);
       setError(null);
+      setErrorObject(null);
     } catch (err) {
-      // Keep already loaded data visible during a temporary background failure.
-      if (!background || dataRef.current === null) setError(err.message);
+      // Keep already loaded data visible during a temporary background failure,
+      // but preserve the original status for session/ownership/conflict handling.
+      if (!background || dataRef.current === null) {
+        setError(err.message);
+        setErrorObject(err);
+      }
     } finally {
       if (!background) setIsLoading(false);
       requestGateRef.current.finish();
@@ -54,6 +61,7 @@ export function useApi(fetcher, deps = [], { pollInterval = 0 } = {}) {
     data,
     isLoading,
     error,
+    errorObject,
     reload: () => load({ background: Boolean(pollInterval) })
   };
 }

@@ -53,6 +53,21 @@ function mockResponse(status = 200, payload = { success: true, data: [] }) {
 }
 
 describe('controlled demo authentication requests', () => {
+  it('bypasses browser conditional caching and unwraps a normal catalogue response', async () => {
+    let request;
+    const products = [{ id: 'prd-plantain', name: 'Ripe Plantain' }];
+    globalThis.fetch = async (url, options) => {
+      request = { url, options };
+      return mockResponse(200, { success: true, data: products });
+    };
+
+    const result = await endpoints.getProducts();
+
+    assert.deepEqual(result.data, products);
+    assert.equal(request.url, '/api/v1/catalog');
+    assert.equal(request.options.cache, 'no-store');
+  });
+
   it('sends the access key when loading demo users', async () => {
     let request;
     globalThis.fetch = async (url, options) => {

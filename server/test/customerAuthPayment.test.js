@@ -62,7 +62,7 @@ describe('customer authentication and simulated payment', () => {
     assert.equal(memoryStore.products.find((p) => p.id === 'prd-plantain').reserved, 0);
     assert.equal((await request(`/orders/${orderNumber}/payment`, {
       method: 'POST', token, idempotencyKey: 'failure-key-2', body: { outcome: 'success' }
-    })).status, 400);
+    })).status, 409);
   });
 
   it('keeps concurrent payment requests from overselling or double-releasing stock', async () => {

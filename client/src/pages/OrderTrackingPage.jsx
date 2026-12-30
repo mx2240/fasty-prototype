@@ -10,7 +10,8 @@ import { Button } from '../components/ui/Button.jsx';
 import { Card } from '../components/ui/Card.jsx';
 import { SectionHeading } from '../components/ui/SectionHeading.jsx';
 import { Spinner } from '../components/ui/Spinner.jsx';
-import { ORDER_STAGES } from '../config/storefront.js';
+import { getCustomerTimeline, getFulfilmentLifecycle, getPaymentLifecycle, getCancellationLifecycle } from '../utils/lifecycle.js';
+import { normalizeApiError } from '../utils/apiErrors.js';
 import { useTheme } from '../theme/ThemeProvider.jsx';
 
 const cancellationReasons = [
@@ -33,7 +34,9 @@ export function OrderTrackingPage() {
 
   const tracking = useApi(() => getOrder(orderNumber, demoToken), [orderNumber, demoToken], { pollInterval: 5000 });
   const order = tracking.data;
-  const error = tracking.error;
+  const error = tracking.errorObject
+    ? normalizeApiError(tracking.errorObject)
+    : (tracking.error ? normalizeApiError({ status: 0, message: tracking.error }) : null);
   const isLoading = tracking.isLoading;
 
   if (isLoading) {
@@ -60,7 +63,9 @@ export function OrderTrackingPage() {
     );
   }
 
-  const currentIndex = ORDER_STAGES.findIndex((stage) => stage.id === order.status);
+  const fulfilment = getFulfilmentLifecycle(order);
+  const paymentLifecycle = getPaymentLifecycle(order.payment);
+  const cancellationLifecycle = getCancellationLifecycle(order);
   const cancellationStatus = order.cancellation?.status || '';
   const processingStages = ['picking', 'picked', 'packing', 'packed', 'ready_dispatch', 'ready_pickup'];
   const directCancellation = ['placed', 'confirmed'].includes(order.status)
@@ -115,9 +120,9 @@ export function OrderTrackingPage() {
         />
 
         <ol className="mt-7 space-y-0">
-          {ORDER_STAGES.map((stage, index) => {
-            const reached = index <= currentIndex;
-            const current = index === currentIndex;
+          {getCustomerTimeline(order).map((stage, index, timeline) => {
+            const reached = stage.reached;
+            const current = reached && (index === timeline.length - 1 || !timeline[index + 1].reached);
             return (
               <li key={stage.id} className="flex gap-4">
                 <div className="flex flex-col items-center">
@@ -135,7 +140,7 @@ export function OrderTrackingPage() {
                       <Clock className="h-4 w-4" />
                     )}
                   </span>
-                  {index < ORDER_STAGES.length - 1 && (
+                  {index < timeline.length - 1 && (
                     <span
                       className={`h-10 w-0.5 ${reached && !current ? 'bg-brand/40' : 'bg-surface-border'}`}
                       aria-hidden="true"
@@ -200,20 +205,20 @@ export function OrderTrackingPage() {
       <OrderDetails order={order} />
 
       <Card className="border-surface-border p-6">
-        {order.status === 'cancelled' || cancellationStatus === 'approved' ? (
+        {cancellationLifecycle.status === 'approved' ? (
           <>
-            <Badge tone="warning">Cancelled</Badge>
-            <p className="mt-2 text-sm text-ink-muted">This order has been cancelled. Simulated payments are not refunded automatically.</p>
+            <Badge tone="neutral">{cancellationLifecycle.label}</Badge>
+            <p className="mt-2 text-sm text-ink-muted">{cancellationLifecycle.explanation}</p>
           </>
-        ) : cancellationStatus === 'pending' ? (
+        ) : cancellationLifecycle.status === 'pending' ? (
           <>
-            <Badge tone="warning">Cancellation pending review</Badge>
-            <p className="mt-2 text-sm text-ink-muted">FASTY is reviewing your cancellation request. The order remains active until a decision is made.</p>
+            <Badge tone="warning">{cancellationLifecycle.label}</Badge>
+            <p className="mt-2 text-sm text-ink-muted">{cancellationLifecycle.explanation}</p>
           </>
-        ) : cancellationStatus === 'rejected' ? (
+        ) : cancellationLifecycle.status === 'rejected' ? (
           <>
-            <Badge tone="brand">Cancellation request rejected</Badge>
-            <p className="mt-2 text-sm text-ink-muted">{order.cancellation?.decisionNote || 'The order will continue through its current workflow.'}</p>
+            <Badge tone="brand">{cancellationLifecycle.label}</Badge>
+            <p className="mt-2 text-sm text-ink-muted">{cancellationLifecycle.explanation}</p>
           </>
         ) : cancellationUnavailable ? (
           <>

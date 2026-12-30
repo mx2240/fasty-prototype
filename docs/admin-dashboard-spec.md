@@ -97,15 +97,32 @@ Derived availability (server-computed, never trusted from client):
   - users: GET /admin/users, PATCH /admin/users/:id
   - settings: GET /admin/settings, PATCH /admin/settings
 
-Order status transitions (shared constant in a new `server/src/config/admin.js` or in orderController):
+Order status transitions (shared constant in `server/src/config/admin.js`):
 ```
 placed -> confirmed | cancelled
 confirmed -> packing | cancelled
-packing -> out_for_delivery | cancelled
-out_for_delivery -> delivered | cancelled
+packing -> cancelled
+out_for_delivery -> cancelled
 delivered, cancelled -> (none)
 ```
-Reject with 400 otherwise. Rider/warehouse assignment is NOT part of this stage.
+Reject with 400 otherwise.
+
+Delivery progression is **rider-controlled**, not admin-driven:
+
+- **Admin** confirms orders, assigns riders from Delivery oversight, monitors progress and
+  handles exceptions (delivery issues, cancellation review). Rider assignment stays an admin
+  action; it is not automated.
+- **Warehouse** claims, picks, packs, marks the order ready and records dispatch handover.
+- **Rider** verifies every assigned bag QR (or the legacy order QR), then confirms collection.
+  Collection automatically transitions the order to `out_for_delivery` (rider status `collected`,
+  `stateVersion` incremented, exactly one `rider_collected` activity entry). Concurrent or
+  duplicate collection attempts are rejected and never produce a second transition.
+- **Rider** completes delivery with the customer's six-digit PIN, which transitions the order
+  to `delivered`. QR verification alone never completes a delivery.
+- The admin order-detail page therefore offers **no** manual delivery actions: `Start delivery`
+  and `Mark delivered` were removed, and `PATCH /admin/orders/:orderNumber` with
+  `out_for_delivery` or `delivered` returns 400
+  ("Use the existing warehouse and rider fulfilment workflows to commit or progress delivery").
 
 Order listing filters: `status` (one of the enum values or 'all'), `search` (orderNumber or customerName), `customer` (customerName contains). Query schema: status optional enum, search optional string, customer optional string.
 

@@ -9,17 +9,20 @@ export const ORDER_STATUSES = [
 
 export const CANCELABLE_STATUSES = ['placed', 'confirmed', 'packing', 'out_for_delivery'];
 
-/** Next allowed status transitions for the demo workflow. */
+/** Next allowed status transitions for the demo workflow.
+ *
+ * Delivery progression is rider-controlled: `out_for_delivery` is set automatically
+ * when the rider confirms verified bag collection, and `delivered` requires the
+ * rider's customer PIN confirmation. The admin order-detail UI therefore exposes
+ * no manual delivery actions — only confirmation, packing progression and the
+ * cancellation workflow (rider assignment lives on the delivery oversight page).
+ */
 export function nextStatusActions(status) {
   switch (status) {
     case 'placed':
       return [{ label: 'Confirm order', status: 'confirmed' }];
     case 'confirmed':
       return [{ label: 'Start packing', status: 'packing' }];
-    case 'packing':
-      return [{ label: 'Start delivery', status: 'out_for_delivery' }];
-    case 'out_for_delivery':
-      return [{ label: 'Mark delivered', status: 'delivered' }];
     default:
       return [];
   }

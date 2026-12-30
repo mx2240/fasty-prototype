@@ -16,6 +16,7 @@ server/.env.local
 
 # Build output
 dist/
+client/test-results/
 client/dist/
 build/
 *.tsbuildinfo

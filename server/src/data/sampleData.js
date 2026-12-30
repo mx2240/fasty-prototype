@@ -203,6 +203,16 @@ export const SAMPLE_USERS = [
     phone: '000-000-0000',
     isSample: true,
     isActive: true
+  },
+  {
+    id: 'usr-rider-two',
+    name: 'Ama Mensah (Second Demo Rider)',
+    email: 'rider-two.demo@fasty.example',
+    role: 'rider',
+    area: 'Bantama, Kumasi',
+    phone: '000-000-0000',
+    isSample: true,
+    isActive: true
   }
 ];
 
@@ -230,6 +240,7 @@ export const SAMPLE_PROMOTIONS = [
     discountType: 'percentage',
     value: 10,
     minOrderValueGhs: 50,
+    usageCount: 0,
     categories: ['Staples'],
     productIds: [],
     startDate: isoOffsetFromNow(-1),
@@ -244,6 +255,7 @@ export const SAMPLE_PROMOTIONS = [
     discountType: 'coupon',
     value: 15,
     minOrderValueGhs: 0,
+    usageCount: 0,
     categories: [],
     productIds: [],
     startDate: isoOffsetFromNow(-1),
@@ -258,6 +270,7 @@ export const SAMPLE_PROMOTIONS = [
     discountType: 'fixed',
     value: 5,
     minOrderValueGhs: 0,
+    usageCount: 0,
     categories: [],
     productIds: [],
     startDate: isoOffsetFromNow(-1),

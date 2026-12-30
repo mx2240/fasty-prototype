@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { after, before, beforeEach, describe, it } from 'node:test';
 import { createApp } from '../src/app.js';
 import { memoryStore } from '../src/repositories/memoryStore.js';
+import { warehouseRepository } from '../src/repositories/warehouseRepository.js';
 
 let server;
 let baseUrl;
@@ -326,5 +327,169 @@ describe('rider operations API', () => {
       token: riderA,
       body: { bagIds: [bagId] }
     })).status, 200);
+  });
+});
+
+describe('rider collection transition hardening', () => {
+  const findOrder = (orderNumber) => memoryStore.orders.find((item) => item.orderNumber === orderNumber);
+  const collectionActivity = (orderNumber) => memoryStore.warehouseActivities
+    .filter((item) => item.orderNumber === orderNumber && item.type === 'rider_collected');
+
+  /** Creates a handed-over delivery, assigns it to usr-rider and verifies the legacy order QR. */
+  async function assignedAndVerified() {
+    const customer = await login('customer.demo@fasty.example');
+    const admin = await login('admin.demo@fasty.example');
+    const rider = await login('rider.demo@fasty.example');
+    const orderNumber = await createDelivery(customer);
+    assert.equal((await request(`/admin/deliveries/${orderNumber}/assign`, {
+      method: 'POST', token: admin, body: { riderId: 'usr-rider' }
+    })).status, 200);
+    const record = findOrder(orderNumber);
+    assert.equal((await request(`/rider/deliveries/${orderNumber}/verify-qr`, {
+      method: 'POST', token: rider, body: { reference: record.warehouse.qrReference }
+    })).status, 200);
+    return {
+      orderNumber,
+      rider,
+      bagIds: record.warehouse.bags.map((bag) => bag.bagId)
+    };
+  }
+
+  const collect = (orderNumber, token, bagIds) => request(`/rider/deliveries/${orderNumber}/collect`, {
+    method: 'POST', token, body: { bagIds }
+  });
+
+  it('rolls back collection when the audit activity write fails', async () => {
+    const { orderNumber, rider, bagIds } = await assignedAndVerified();
+    const before = structuredClone(findOrder(orderNumber));
+    const originalActivity = warehouseRepository.activity;
+    warehouseRepository.activity = async function injectedActivityFailure(input) {
+      const activity = await originalActivity.call(this, input);
+      if (input.type === 'rider_collected') throw new Error('injected collection activity failure');
+      return activity;
+    };
+
+    let result;
+    try {
+      result = await collect(orderNumber, rider, bagIds);
+    } finally {
+      warehouseRepository.activity = originalActivity;
+    }
+
+    assert.equal(result.status, 500);
+    assert.deepEqual(findOrder(orderNumber), before);
+    assert.equal(collectionActivity(orderNumber).length, 0);
+  });
+
+  it('transitions to out_for_delivery exactly once with one audit record', async () => {
+    const { orderNumber, rider, bagIds } = await assignedAndVerified();
+    const before = findOrder(orderNumber);
+    const beforeVersion = Number(before.stateVersion || 0);
+    assert.equal(before.status, 'packing');
+    assert.equal(before.rider.status, 'assigned');
+
+    const collected = await collect(orderNumber, rider, bagIds);
+    assert.equal(collected.status, 200);
+    assert.equal(collected.payload.data.status, 'out_for_delivery');
+    assert.equal(collected.payload.data.rider.status, 'collected');
+
+    const after = findOrder(orderNumber);
+    assert.equal(after.status, 'out_for_delivery');
+    assert.equal(after.rider.status, 'collected');
+    assert.equal(Number(after.stateVersion || 0), beforeVersion + 1);
+    assert.equal(collectionActivity(orderNumber).length, 1);
+
+    // A duplicate attempt must not transition again, bump the version or
+    // write a second activity record.
+    const duplicate = await collect(orderNumber, rider, bagIds);
+    assert.ok([400, 409].includes(duplicate.status), `expected rejection, got ${duplicate.status}`);
+    const finalRecord = findOrder(orderNumber);
+    assert.equal(finalRecord.status, 'out_for_delivery');
+    assert.equal(Number(finalRecord.stateVersion || 0), beforeVersion + 1);
+    assert.equal(collectionActivity(orderNumber).length, 1);
+  });
+
+  it('rejects collection by an unassigned order or a non-owning rider', async () => {
+    const customer = await login('customer.demo@fasty.example');
+    const admin = await login('admin.demo@fasty.example');
+    const rider = await login('rider.demo@fasty.example');
+    const orderNumber = await createDelivery(customer);
+    const bagIds = [`BAG-${orderNumber}-01`];
+
+    // No rider owns the delivery yet.
+    const unassigned = await collect(orderNumber, rider, bagIds);
+    assert.equal(unassigned.status, 403);
+
+    assert.equal((await request(`/admin/deliveries/${orderNumber}/assign`, {
+      method: 'POST', token: admin, body: { riderId: 'usr-rider' }
+    })).status, 200);
+    // Assignment itself bumps the version; snapshot it afterwards so only the
+    // collection transition is measured below.
+    const beforeVersion = Number(findOrder(orderNumber).stateVersion || 0);
+
+    // A different active rider must not collect someone else's assignment.
+    memoryStore.users.push({
+      id: 'usr-rider-b',
+      name: 'Kofi Rider B',
+      email: 'rider-b.demo@fasty.example',
+      role: 'rider',
+      isActive: true
+    });
+    const otherRider = await login('rider-b.demo@fasty.example');
+    const foreign = await collect(orderNumber, otherRider, bagIds);
+    assert.equal(foreign.status, 403);
+
+    const record = findOrder(orderNumber);
+    assert.equal(record.status, 'packing');
+    assert.equal(record.rider.status, 'assigned');
+    assert.equal(Number(record.stateVersion || 0), beforeVersion);
+    assert.equal(collectionActivity(orderNumber).length, 0);
+  });
+
+  it('rejects collection for ineligible payment and pending cancellation', async () => {
+    const { orderNumber, rider, bagIds } = await assignedAndVerified();
+    const beforeVersion = Number(findOrder(orderNumber).stateVersion || 0);
+
+    const record = findOrder(orderNumber);
+    const originalPayment = record.payment;
+    record.payment = { status: 'simulated_pending' };
+    const unpaid = await collect(orderNumber, rider, bagIds);
+    assert.equal(unpaid.status, 409);
+    assert.match(unpaid.payload.error.message, /Unpaid or payment-failed/i);
+
+    record.payment = originalPayment;
+    record.cancellation = { status: 'pending', requestedAt: new Date().toISOString() };
+    const cancelling = await collect(orderNumber, rider, bagIds);
+    assert.equal(cancelling.status, 409);
+    assert.match(cancelling.payload.error.message, /cancellation is pending/i);
+
+    // Neither rejected attempt may partially update the order.
+    const after = findOrder(orderNumber);
+    assert.equal(after.status, 'packing');
+    assert.equal(after.rider.status, 'assigned');
+    assert.equal(Number(after.stateVersion || 0), beforeVersion);
+    assert.equal(collectionActivity(orderNumber).length, 0);
+  });
+
+  it('allows only one success among concurrent duplicate collection attempts', async () => {
+    const { orderNumber, rider, bagIds } = await assignedAndVerified();
+    const beforeVersion = Number(findOrder(orderNumber).stateVersion || 0);
+
+    const results = await Promise.all(
+      Array.from({ length: 5 }, () => collect(orderNumber, rider, bagIds))
+    );
+    const successes = results.filter((result) => result.status === 200);
+    assert.equal(successes.length, 1);
+    for (const result of results) {
+      if (result.status !== 200) {
+        assert.ok([400, 409].includes(result.status), `unexpected status ${result.status}`);
+      }
+    }
+
+    const record = findOrder(orderNumber);
+    assert.equal(record.status, 'out_for_delivery');
+    assert.equal(record.rider.status, 'collected');
+    assert.equal(Number(record.stateVersion || 0), beforeVersion + 1);
+    assert.equal(collectionActivity(orderNumber).length, 1);
   });
 });

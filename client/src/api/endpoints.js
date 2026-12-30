@@ -1,5 +1,7 @@
 import { apiRequest } from './client.js';
 
+export const PREPAID_REQUEST_TIMEOUT_MS = 30_000;
+
 export const getHealth = () => apiRequest('/health');
 
 export const getProducts = ({ category, search } = {}, signal) => {
@@ -24,8 +26,47 @@ export const validatePromoCode = (payload) =>
 export const createOrder = (payload) =>
   apiRequest('/orders', { method: 'POST', body: payload });
 
-export const getOrder = (orderNumber, token) =>
-  apiRequest(`/orders/${encodeURIComponent(orderNumber)}`, { demoToken: token });
+export const createPrepaidOrder = (
+  payload,
+  demoToken,
+  idempotencyKey,
+  { timeoutMs = PREPAID_REQUEST_TIMEOUT_MS } = {}
+) =>
+  apiRequest('/orders/prepaid', {
+    method: 'POST',
+    body: payload,
+    demoToken,
+    idempotencyKey,
+    timeoutMs
+  });
+
+export const getMyOrders = (demoToken) =>
+  apiRequest('/orders/me', { demoToken });
+
+export const getOrderPaymentStatus = (
+  orderNumber,
+  demoToken,
+  { timeoutMs } = {}
+) => apiRequest(`/orders/${encodeURIComponent(orderNumber)}/payment`, { demoToken, timeoutMs });
+
+export const attemptOrderPayment = (
+  orderNumber,
+  payload,
+  demoToken,
+  idempotencyKey,
+  { timeoutMs = PREPAID_REQUEST_TIMEOUT_MS } = {}
+) =>
+  apiRequest(`/orders/${encodeURIComponent(orderNumber)}/payment`, {
+    method: 'POST',
+    body: payload,
+    demoToken,
+    idempotencyKey,
+    timeoutMs
+  });
+
+export const getOrder = (orderNumber, token, { timeoutMs } = {}) =>
+  apiRequest(`/orders/${encodeURIComponent(orderNumber)}`, { demoToken: token, timeoutMs });
+
 export const requestOrderCancellation = (orderNumber, body, token) =>
   apiRequest(`/orders/${encodeURIComponent(orderNumber)}/cancel`, {
     method: 'POST',

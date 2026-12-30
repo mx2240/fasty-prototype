@@ -59,8 +59,9 @@ after(() => new Promise((resolve) => server.close(resolve)));
 beforeEach(() => memoryStore.reset());
 
 describe('customer cancellation API', () => {
-  it('cancels an owned unprocessed order and releases reservation once', async () => {
+  it('creates a snapshot for an owned unprocessed order and only releases after approval', async () => {
     const customer = await login('customer.demo@fasty.example');
+    const admin = await login('admin.demo@fasty.example');
     const otherCustomer = await login('warehouse.demo@fasty.example');
     const order = await createDelivery(customer);
     const productBefore = memoryStore.products.find((product) => product.id === 'prd-plantain');
@@ -79,16 +80,26 @@ describe('customer cancellation API', () => {
       body: { reason: 'changed_mind' }
     });
     assert.equal(cancelled.status, 200);
-    assert.equal(cancelled.payload.data.status, 'cancelled');
-    assert.equal(memoryStore.products.find((product) => product.id === 'prd-plantain').reserved, 0);
-    assert.ok(cancelled.payload.data.inventoryReleasedAt);
+    assert.equal(cancelled.payload.data.status, 'cancellation_requested');
+    assert.equal(cancelled.payload.data.cancellation.status, 'pending');
+    assert.equal(cancelled.payload.data.cancellation.previousLifecycleState, 'placed');
+    assert.equal(cancelled.payload.data.cancellation.previousWarehouseStage, 'new');
+    assert.equal(cancelled.payload.data.cancellation.requestVersion, cancelled.payload.data.stateVersion);
+    assert.equal(memoryStore.products.find((product) => product.id === 'prd-plantain').reserved, 1);
 
     const duplicate = await request(`/orders/${order.orderNumber}/cancel`, {
       method: 'POST',
       token: customer,
       body: { reason: 'other', note: 'Again' }
     });
-    assert.equal(duplicate.status, 400);
+    assert.equal(duplicate.status, 409);
+    const approved = await request(`/admin/orders/${order.orderNumber}/cancellation`, {
+      method: 'POST',
+      token: admin,
+      body: { decision: 'approve' }
+    });
+    assert.equal(approved.status, 200);
+    assert.equal(approved.payload.data.status, 'cancelled');
     assert.equal(memoryStore.products.find((product) => product.id === 'prd-plantain').reserved, 0);
   });
 
@@ -105,7 +116,7 @@ describe('customer cancellation API', () => {
       body: { reason: 'incorrect_address', note: 'The address changed after I placed the order.' }
     });
     assert.equal(requestCancellation.status, 200);
-    assert.equal(requestCancellation.payload.data.status, 'packing');
+    assert.equal(requestCancellation.payload.data.status, 'cancellation_requested');
     assert.equal(requestCancellation.payload.data.cancellation.status, 'pending');
 
     const requests = await request('/admin/cancellations', { token: admin });
@@ -179,5 +190,28 @@ describe('customer cancellation API', () => {
       body: { reason: 'changed_mind' }
     });
     assert.equal(response.status, 400);
+  });
+
+  it('rejects a stale cancellation decision without restoring over newer activity', async () => {
+    const customer = await login('customer.demo@fasty.example');
+    const admin = await login('admin.demo@fasty.example');
+    const order = await createDelivery(customer);
+    const pending = await request(`/orders/${order.orderNumber}/cancel`, {
+      method: 'POST',
+      token: customer,
+      body: { reason: 'changed_mind' }
+    });
+    const record = memoryStore.orders.find((item) => item.orderNumber === order.orderNumber);
+    record.warehouse = { ...(record.warehouse || {}), stage: 'picking' };
+    record.stateVersion += 1;
+    const rejected = await request(`/admin/orders/${order.orderNumber}/cancellation`, {
+      method: 'POST',
+      token: admin,
+      body: { decision: 'reject' }
+    });
+    assert.equal(rejected.status, 409);
+    assert.equal(record.status, 'cancellation_requested');
+    assert.equal(record.warehouse.stage, 'picking');
+    assert.equal(record.cancellation.requestVersion, pending.payload.data.cancellation.requestVersion);
   });
 });

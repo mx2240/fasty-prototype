@@ -18,6 +18,12 @@ const promotionSchema = new mongoose.Schema(
       min: 1,
       validate: { validator: Number.isInteger, message: 'Usage limit must be a whole number' }
     },
+    usageCount: {
+      type: Number,
+      min: 0,
+      default: 0,
+      validate: { validator: Number.isInteger, message: 'Usage count must be a whole number' }
+    },
     categories: { type: [String], default: [] },
     productIds: { type: [String], default: [] },
     startDate: { type: Date, required: true },

@@ -83,5 +83,6 @@ export const ORDER_STAGES = [
 export const STORAGE_KEYS = {
   cart: 'fasty.cart.v1',
   location: 'fasty.location.v1',
-  recentOrders: 'fasty.recentOrders.v1'
+  recentOrders: 'fasty.recentOrders.v1',
+  paymentRecoveryPrefix: 'fasty.paymentRecovery.v1'
 };

@@ -69,6 +69,15 @@ async function createCustomer(label) {
   return { email, token: response.payload.data.token };
 }
 
+async function loginDemo(email) {
+  const response = await request('/auth/demo-login', {
+    method: 'POST',
+    body: { email }
+  });
+  assert.equal(response.status, 200);
+  return response.payload.data.demoToken;
+}
+
 function orderBody(productId, quantity = 1, label = 'Order') {
   return {
     customerName: `Mongo ${label}`,
@@ -176,16 +185,30 @@ describe('MongoDB inventory and order integration', () => {
   it('releases reserved stock when an order is cancelled', async () => {
     const product = await createProduct('cancel', { stock: 4 });
     const customer = await createCustomer('cancel-customer');
+    const admin = await loginDemo('admin.demo@fasty.example');
     const created = await createOrder(productId(product), { quantity: 2, token: customer.token, label: 'Cancel' });
     assert.equal(created.status, 201);
 
-    const cancelled = await request(`/orders/${created.payload.data.orderNumber}/cancel`, {
+    const cancellationRequest = await request(`/orders/${created.payload.data.orderNumber}/cancel`, {
       method: 'POST',
       token: customer.token,
       body: { reason: 'changed_mind' }
     });
+    assert.equal(cancellationRequest.status, 200);
+    assert.equal(cancellationRequest.payload.data.status, 'cancellation_requested');
+    assert.equal(cancellationRequest.payload.data.cancellation.status, 'pending');
+    assert.equal(cancellationRequest.payload.data.cancellation.previousLifecycleState, 'placed');
+    assert.equal(cancellationRequest.payload.data.cancellation.requestVersion, cancellationRequest.payload.data.stateVersion);
+    await assertProductState(product._id, { stock: 4, reserved: 2 });
+
+    const cancelled = await request(`/admin/orders/${created.payload.data.orderNumber}/cancellation`, {
+      method: 'POST',
+      token: admin,
+      body: { decision: 'approve' }
+    });
     assert.equal(cancelled.status, 200);
     assert.equal(cancelled.payload.data.status, 'cancelled');
+    assert.equal(cancelled.payload.data.cancellation.status, 'approved');
     assert.ok(cancelled.payload.data.inventoryReleasedAt);
     await assertProductState(product._id, { stock: 4, reserved: 0 });
   });
@@ -194,6 +217,7 @@ describe('MongoDB inventory and order integration', () => {
     const first = await createProduct('multi-cancel-first', { stock: 4 });
     const second = await createProduct('multi-cancel-second', { stock: 5 });
     const customer = await createCustomer('multi-cancel-customer');
+    const admin = await loginDemo('admin.demo@fasty.example');
     const created = await createOrder(productId(first), {
       token: customer.token,
       label: 'Multi Cancel',
@@ -204,13 +228,25 @@ describe('MongoDB inventory and order integration', () => {
     });
     assert.equal(created.status, 201);
 
-    const cancelled = await request(`/orders/${created.payload.data.orderNumber}/cancel`, {
+    const cancellationRequest = await request(`/orders/${created.payload.data.orderNumber}/cancel`, {
       method: 'POST',
       token: customer.token,
       body: { reason: 'wrong_products' }
     });
 
+    assert.equal(cancellationRequest.status, 200);
+    assert.equal(cancellationRequest.payload.data.status, 'cancellation_requested');
+    assert.equal(cancellationRequest.payload.data.cancellation.status, 'pending');
+    await assertProductState(first._id, { stock: 4, reserved: 2 });
+    await assertProductState(second._id, { stock: 5, reserved: 3 });
+
+    const cancelled = await request(`/admin/orders/${created.payload.data.orderNumber}/cancellation`, {
+      method: 'POST',
+      token: admin,
+      body: { decision: 'approve' }
+    });
     assert.equal(cancelled.status, 200);
+    assert.equal(cancelled.payload.data.status, 'cancelled');
     await assertProductState(first._id, { stock: 4, reserved: 0 });
     await assertProductState(second._id, { stock: 5, reserved: 0 });
   });
@@ -219,6 +255,7 @@ describe('MongoDB inventory and order integration', () => {
     const first = await createProduct('multi-fail-first', { stock: 4 });
     const second = await createProduct('multi-fail-second', { stock: 5 });
     const customer = await createCustomer('multi-fail-customer');
+    const admin = await loginDemo('admin.demo@fasty.example');
     const created = await createOrder(productId(first), {
       token: customer.token,
       label: 'Multi Fail',
@@ -232,24 +269,37 @@ describe('MongoDB inventory and order integration', () => {
     // Simulate a corrupted reservation before cancellation. The transaction
     // must not leave the order cancelled when the second release cannot run.
     await Product.updateOne({ _id: second._id }, { $set: { reserved: 0 } });
-    const cancelled = await request(`/orders/${created.payload.data.orderNumber}/cancel`, {
+    const cancellationRequest = await request(`/orders/${created.payload.data.orderNumber}/cancel`, {
       method: 'POST',
       token: customer.token,
       body: { reason: 'wrong_products' }
     });
 
+    assert.equal(cancellationRequest.status, 200);
+    assert.equal(cancellationRequest.payload.data.status, 'cancellation_requested');
+    assert.equal(cancellationRequest.payload.data.cancellation.status, 'pending');
+    await assertProductState(first._id, { stock: 4, reserved: 2 });
+    await assertProductState(second._id, { stock: 5, reserved: 0 });
+
+    const cancelled = await request(`/admin/orders/${created.payload.data.orderNumber}/cancellation`, {
+      method: 'POST',
+      token: admin,
+      body: { decision: 'approve' }
+    });
     assert.equal(cancelled.status, 400);
     const persistedOrder = await Order.findOne({ orderNumber: created.payload.data.orderNumber }).lean();
-    assert.equal(persistedOrder.status, 'placed');
+    assert.equal(persistedOrder.status, 'cancellation_requested');
+    assert.equal(persistedOrder.cancellation.status, 'pending');
     assert.equal(persistedOrder.inventoryReleasedAt, undefined);
     await assertProductState(first._id, { stock: 4, reserved: 2 });
     await assertProductState(second._id, { stock: 5, reserved: 0 });
   });
 
-  it('preserves a new reservation while cancellation releases another order reservation', async () => {
+  it('preserves a new reservation while approval releases another order reservation', async () => {
     const product = await createProduct('cancel-reserve-race', { stock: 2 });
     const cancellingCustomer = await createCustomer('cancel-race-customer');
     const reservingCustomer = await createCustomer('reserve-race-customer');
+    const admin = await loginDemo('admin.demo@fasty.example');
     const created = await createOrder(productId(product), {
       token: cancellingCustomer.token,
       label: 'Cancel Race'
@@ -265,12 +315,48 @@ describe('MongoDB inventory and order integration', () => {
       token: reservingCustomer.token,
       label: 'Reserve Race'
     });
-    const [cancelled, reserved] = await Promise.all([cancelRequest, reserveRequest]);
+    const [cancellationRequest, reserved] = await Promise.all([cancelRequest, reserveRequest]);
 
-    assert.equal(cancelled.status, 200);
+    assert.equal(cancellationRequest.status, 200);
+    assert.equal(cancellationRequest.payload.data.status, 'cancellation_requested');
     assert.equal(reserved.status, 201);
     createdOrders.add(reserved.payload.data.orderNumber);
+
+    await assertProductState(product._id, { stock: 2, reserved: 2 });
+    const approved = await request(`/admin/orders/${created.payload.data.orderNumber}/cancellation`, {
+      method: 'POST',
+      token: admin,
+      body: { decision: 'approve' }
+    });
+    assert.equal(approved.status, 200);
+    assert.equal(approved.payload.data.status, 'cancelled');
     await assertProductState(product._id, { stock: 2, reserved: 1 });
+  });
+
+  it('restores the previous state and preserves inventory when cancellation is rejected', async () => {
+    const product = await createProduct('reject-cancel', { stock: 4 });
+    const customer = await createCustomer('reject-cancel-customer');
+    const admin = await loginDemo('admin.demo@fasty.example');
+    const created = await createOrder(productId(product), { quantity: 2, token: customer.token, label: 'Reject Cancel' });
+    assert.equal(created.status, 201);
+
+    const requested = await request(`/orders/${created.payload.data.orderNumber}/cancel`, {
+      method: 'POST',
+      token: customer.token,
+      body: { reason: 'changed_mind' }
+    });
+    assert.equal(requested.status, 200);
+    assert.equal(requested.payload.data.status, 'cancellation_requested');
+
+    const rejected = await request(`/admin/orders/${created.payload.data.orderNumber}/cancellation`, {
+      method: 'POST',
+      token: admin,
+      body: { decision: 'reject', note: 'Keep the order active.' }
+    });
+    assert.equal(rejected.status, 200);
+    assert.equal(rejected.payload.data.status, 'placed');
+    assert.equal(rejected.payload.data.cancellation.status, 'rejected');
+    await assertProductState(product._id, { stock: 4, reserved: 2 });
   });
 
   it('allows only one concurrent order to reserve the final available unit', async () => {
@@ -356,7 +442,7 @@ describe('MongoDB inventory and order integration', () => {
     const second = await request(path, { method: 'POST', token: customer.token, body });
 
     assert.equal(first.status, 200);
-    assert.equal(second.status, 400);
+    assert.equal(second.status, 409);
     assert.equal((await productState(product._id)).reserved, afterFirst.reserved);
     assert.equal((await productState(product._id)).stock, afterFirst.stock);
   });
@@ -376,7 +462,42 @@ describe('MongoDB inventory and order integration', () => {
 
     const successes = responses.filter((response) => response.status === 200);
     assert.equal(successes.length, 1);
-    assert.equal(responses.filter((response) => response.status === 400).length, 1);
+    assert.equal(responses.filter((response) => response.status === 409).length, 1);
+    const persistedOrder = await Order.findOne({ orderNumber: created.payload.data.orderNumber }).lean();
+    assert.equal(persistedOrder.status, 'cancellation_requested');
+    assert.equal(persistedOrder.cancellation.status, 'pending');
+    await assertProductState(product._id, { stock: 2, reserved: 1 });
+  });
+
+  it('allows only one concurrent admin approval to release inventory', async () => {
+    const product = await createProduct('concurrent-approval', { stock: 2 });
+    const customer = await createCustomer('concurrent-approval-customer');
+    const admin = await loginDemo('admin.demo@fasty.example');
+    const created = await createOrder(productId(product), { token: customer.token, label: 'Concurrent Approval' });
+    assert.equal(created.status, 201);
+
+    const requested = await request(`/orders/${created.payload.data.orderNumber}/cancel`, {
+      method: 'POST',
+      token: customer.token,
+      body: { reason: 'ordered_by_mistake' }
+    });
+    assert.equal(requested.status, 200);
+    assert.equal(requested.payload.data.status, 'cancellation_requested');
+    await assertProductState(product._id, { stock: 2, reserved: 1 });
+
+    const approval = () => request(`/admin/orders/${created.payload.data.orderNumber}/cancellation`, {
+      method: 'POST',
+      token: admin,
+      body: { decision: 'approve' }
+    });
+    const responses = await Promise.all([approval(), approval()]);
+    assert.equal(responses.filter((response) => response.status === 200).length, 1);
+    assert.equal(responses.filter((response) => response.status === 409).length, 1);
+
+    const persistedOrder = await Order.findOne({ orderNumber: created.payload.data.orderNumber }).lean();
+    assert.equal(persistedOrder.status, 'cancelled');
+    assert.equal(persistedOrder.cancellation.status, 'approved');
+    assert.ok(persistedOrder.inventoryReleasedAt);
     await assertProductState(product._id, { stock: 2, reserved: 0 });
   });
 

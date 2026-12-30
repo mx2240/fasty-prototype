@@ -5,6 +5,11 @@ import { productView } from '../utils/availability.js';
 import { ApiError } from '../utils/ApiError.js';
 import { badRequest, notFound } from '../utils/ApiError.js';
 import { barcodeFromSeed, isValidBarcode, normalizeBarcode } from '../utils/barcode.js';
+import {
+  applySession,
+  getActiveMongoSession,
+  sessionOptions
+} from './transactionSession.js';
 
 const isObjectId = (value) => /^[a-f\d]{24}$/i.test(String(value));
 const idFilter = (id) => (isObjectId(id)
@@ -45,13 +50,24 @@ const validateBarcodeInput = (value) => {
 
 const ensureMongoBarcodes = async () => {
   if (env.dbMode !== 'mongodb') return;
-  const missing = await Product.find({ $or: [{ barcode: '' }, { barcode: null }, { barcode: { $exists: false } }] })
-    .select('_id slug name barcode').lean();
+  const session = getActiveMongoSession();
+  const missing = await applySession(
+    Product.find({ $or: [{ barcode: '' }, { barcode: null }, { barcode: { $exists: false } }] })
+      .select('_id slug name barcode'),
+    session
+  ).lean();
   if (!missing.length) return;
-  const used = new Set((await Product.find({ barcode: { $gt: '' } }).select('barcode').lean()).map((item) => item.barcode));
+  const used = new Set((await applySession(
+    Product.find({ barcode: { $gt: '' } }).select('barcode'),
+    session
+  ).lean()).map((item) => item.barcode));
   for (const product of missing) {
     const barcode = barcodeFromSeed(product._id.toString() || product.slug || product.name, used);
-    await Product.updateOne({ _id: product._id }, { $set: { barcode } });
+    await Product.updateOne(
+      { _id: product._id },
+      { $set: { barcode } },
+      sessionOptions(session)
+    );
     used.add(barcode);
   }
 };
@@ -69,7 +85,10 @@ export const catalogRepository = {
           { category: { $regex: search, $options: 'i' } }
         ];
       }
-      const docs = await Product.find(filter).sort({ category: 1, name: 1 }).lean();
+      const docs = await applySession(
+        Product.find(filter).sort({ category: 1, name: 1 }),
+        getActiveMongoSession()
+      ).lean();
       return docs.map(normalize);
     }
 
@@ -90,7 +109,10 @@ export const catalogRepository = {
     await ensureMongoBarcodes();
     if (env.dbMode !== 'mongodb') ensureMemoryBarcodes();
     if (env.dbMode === 'mongodb') {
-      const doc = await Product.findOne(idFilter(id)).lean();
+      const doc = await applySession(
+        Product.findOne(idFilter(id)),
+        getActiveMongoSession()
+      ).lean();
       return doc ? normalize(doc) : null;
     }
     const product = memoryStore.products.find((p) => p.id === id || p.slug === id);
@@ -100,7 +122,10 @@ export const catalogRepository = {
   async findBySlug(slug) {
     await ensureMongoBarcodes();
     if (env.dbMode === 'mongodb') {
-      const doc = await Product.findOne({ slug }).lean();
+      const doc = await applySession(
+        Product.findOne({ slug }),
+        getActiveMongoSession()
+      ).lean();
       return doc ? productView(doc) : null;
     }
     const product = memoryStore.products.find((p) => p.slug === slug);
@@ -112,7 +137,10 @@ export const catalogRepository = {
     if (!isValidBarcode(barcode)) throw badRequest('Barcode must contain 8 to 14 digits');
     await ensureMongoBarcodes();
     if (env.dbMode === 'mongodb') {
-      const doc = await Product.findOne({ barcode }).lean();
+      const doc = await applySession(
+        Product.findOne({ barcode }),
+        getActiveMongoSession()
+      ).lean();
       return doc ? productView(doc) : null;
     }
     ensureMemoryBarcodes();
@@ -134,7 +162,10 @@ export const catalogRepository = {
           { category: { $regex: search, $options: 'i' } }
         ];
       }
-      const docs = await Product.find(filter).sort({ category: 1, name: 1 }).lean();
+      const docs = await applySession(
+        Product.find(filter).sort({ category: 1, name: 1 }),
+        getActiveMongoSession()
+      ).lean();
       return docs.map(productView);
     }
 
@@ -191,7 +222,10 @@ export const catalogRepository = {
     };
 
     if (env.dbMode === 'mongodb') {
-      const doc = await Product.create(record);
+      const session = getActiveMongoSession();
+      const doc = session
+        ? (await Product.create([record], { session }))[0]
+        : await Product.create(record);
       return productView(doc);
     }
 

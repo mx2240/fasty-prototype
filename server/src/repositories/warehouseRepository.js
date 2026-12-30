@@ -4,8 +4,11 @@ import { Order } from '../models/Order.js';
 import { WarehouseActivity } from '../models/WarehouseActivity.js';
 import { memoryStore } from './memoryStore.js';
 import { inventoryRepository } from './inventoryRepository.js';
+import { assertFulfilmentEligible, isTerminalFulfilmentOrder } from '../utils/fulfilmentEligibility.js';
 import { badRequest, conflict, notFound } from '../utils/ApiError.js';
 import { generateQrReference, qrReferencesMatch } from '../utils/qr.js';
+import { runInTransaction } from './transaction.js';
+import { getActiveMongoSession, sessionOptions } from './transactionSession.js';
 
 const now = () => new Date().toISOString();
 const normalize = (doc) => {
@@ -62,6 +65,13 @@ async function generateUniqueBagQr() {
   throw conflict('Could not generate a unique delivery-bag QR reference. Please try again.');
 }
 
+async function commitInventoryForFinalFulfilment(order) {
+  if (!order.inventoryReservedAt || order.inventoryCommittedAt) return;
+  const state = order.inventoryReservation?.state;
+  if (state && state !== 'reserved') return;
+  await inventoryRepository.commit(order.items);
+}
+
 const stageLabel = (stage) => ({
   new: 'Incoming',
   picking: 'Picking',
@@ -72,8 +82,16 @@ const stageLabel = (stage) => ({
   ready_pickup: 'Ready for pickup',
   collected: 'Collected'
 }[stage] || stage);
-const rejectCancelled = (order) => {
+const rejectCancellationOrTerminal = (order) => {
   if (order.status === 'cancelled') throw badRequest('Cancelled orders cannot be processed');
+  if (order.cancellation?.status === 'pending' || order.status === 'cancellation_requested') {
+    throw conflict('Order operations are paused while cancellation is pending review');
+  }
+  if (isTerminalFulfilmentOrder(order)) throw badRequest('This order is already fulfilled');
+};
+const rejectCancelled = (order) => {
+  rejectCancellationOrTerminal(order);
+  assertFulfilmentEligible(order, 'Unpaid or payment-failed orders cannot enter fulfilment');
 };
 const applyPatch = (record, patch) => {
   const next = { ...record };
@@ -100,6 +118,14 @@ export const warehouseRepository = {
       : memoryStore.orders;
     const term = search.trim().toLowerCase();
     return records.map(normalize).filter((order) => {
+      if (order.status === 'payment_pending'
+        || order.status === 'payment_failed'
+        || order.status === 'cancellation_requested'
+        || order.status === 'cancelled'
+        || order.status === 'delivered'
+        || order.status === 'collected'
+        || ['simulated_pending', 'simulated_failed', 'verified_failure'].includes(order.payment?.status)
+        || ['pending', 'approved'].includes(order.cancellation?.status)) return false;
       const stage = order.warehouse.stage;
       const matchesQueue = queue === 'all'
         || (queue === 'incoming' && stage === 'new' && ['placed', 'confirmed'].includes(order.status))
@@ -121,17 +147,28 @@ export const warehouseRepository = {
 
   async save(orderNumber, patch) {
     if (env.dbMode === 'mongodb') {
-      return normalize(await Order.findOneAndUpdate({ orderNumber }, { $set: patch }, { new: true, runValidators: true }).lean());
+      return normalize(await Order.findOneAndUpdate(
+        { orderNumber },
+        { $set: patch, $inc: { stateVersion: 1 } },
+        { new: true, runValidators: true }
+      ).lean());
     }
     const index = memoryStore.orders.findIndex((order) => order.orderNumber === orderNumber);
     if (index < 0) return null;
     memoryStore.orders[index] = { ...applyPatch(memoryStore.orders[index], patch), updatedAt: now() };
+    memoryStore.orders[index].stateVersion = (memoryStore.orders[index].stateVersion || 0) + 1;
     return normalize(memoryStore.orders[index]);
   },
 
   async activity({ orderNumber = '', productId = '', type, message, user }) {
     const record = { orderNumber, productId, type, message, userId: user.id, userName: user.name, createdAt: now(), metadata: {} };
-    if (env.dbMode === 'mongodb') return (await WarehouseActivity.create(record)).toObject();
+    if (env.dbMode === 'mongodb') {
+      const [activity] = await WarehouseActivity.create(
+        [record],
+        sessionOptions(getActiveMongoSession())
+      );
+      return activity.toObject();
+    }
     const activity = { ...record, id: `wha-${Date.now()}-${Math.random().toString(16).slice(2)}` };
     memoryStore.warehouseActivities.unshift(activity);
     return activity;
@@ -150,11 +187,15 @@ export const warehouseRepository = {
   async claim(orderNumber, user) {
     const order = await this.getOrder(orderNumber);
     if (!order) throw notFound('Order not found');
-    rejectCancelled(order);
-    if (order.warehouse.claimedBy) throw conflict('This order has already been claimed');
-    if (!['placed', 'confirmed'].includes(order.status) || order.warehouse.stage !== 'new') {
+    rejectCancellationOrTerminal(order);
+    if (!['placed', 'confirmed'].includes(order.status)) {
       throw badRequest('Only placed or confirmed incoming orders can be claimed');
     }
+    if (order.warehouse.claimedBy) throw conflict('This order has already been claimed');
+    if (order.warehouse.stage !== 'new') {
+      throw badRequest('Only placed or confirmed incoming orders can be claimed');
+    }
+    assertFulfilmentEligible(order, 'Unpaid or payment-failed orders cannot enter fulfilment');
     const patch = {
       'warehouse.stage': 'picking',
       'warehouse.claimedBy': user.id,
@@ -386,53 +427,60 @@ export const warehouseRepository = {
       }
 
       const verifiedAt = new Date();
-      const updatedDoc = await Order.findOneAndUpdate(
-        {
-          orderNumber,
-          fulfilmentMethod: 'pickup',
-          status: { $nin: ['cancelled', 'delivered'] },
-          'warehouse.stage': 'ready_pickup',
-          'warehouse.pickupPin': submittedPin,
-          'warehouse.pickupPinUsedAt': null,
-          'warehouse.pickupVerifiedAt': null
-        },
-        {
-          $set: {
+      const updated = await runInTransaction(async () => {
+        const claimed = await Order.findOneAndUpdate(
+          {
+            orderNumber,
+            fulfilmentMethod: 'pickup',
+            status: { $nin: ['cancelled', 'delivered', 'cancellation_requested'] },
+            'cancellation.status': { $nin: ['pending', 'approved'] },
+            stateVersion: current.stateVersion || 0,
+            'warehouse.stage': 'ready_pickup',
+            'warehouse.pickupPin': submittedPin,
+            'warehouse.pickupPinUsedAt': null,
+            'warehouse.pickupVerifiedAt': null
+          },
+          { $set: {
+            'inventoryReservation.state': current.inventoryReservedAt && !current.inventoryCommittedAt
+              ? 'commit_pending'
+              : current.inventoryReservation?.state
+          } },
+          { new: true, runValidators: true, ...sessionOptions(getActiveMongoSession()) }
+        ).lean();
+        if (!claimed) {
+          const latest = await this.getOrder(orderNumber);
+          if (!latest) throw notFound('Order not found');
+          rejectCancelled(latest);
+          throw latest.warehouse.stage === 'collected' || latest.status === 'delivered'
+            ? badRequest('This customer pickup has already been verified')
+            : badRequest('The customer pickup PIN is incorrect');
+        }
+        if (current.inventoryReservedAt && !current.inventoryCommittedAt
+          && (!current.inventoryReservation?.state || current.inventoryReservation.state === 'reserved')) {
+          await inventoryRepository.commit(current.items);
+        }
+        const final = await Order.findOneAndUpdate(
+          {
+            orderNumber,
+            stateVersion: claimed.stateVersion,
+            'warehouse.stage': 'ready_pickup'
+          },
+          { $set: {
             status: 'delivered',
             'warehouse.stage': 'collected',
             'warehouse.pickupVerifiedBy': user.id,
             'warehouse.pickupVerifiedAt': verifiedAt,
             'warehouse.pickupPinUsedAt': verifiedAt,
             'warehouse.pickupPin': '',
-            inventoryCommittedAt: verifiedAt
-          }
-        },
-        { new: true, runValidators: true }
-      ).lean();
-      if (!updatedDoc) {
-        const latest = await this.getOrder(orderNumber);
-        if (!latest) throw notFound('Order not found');
-        rejectCancelled(latest);
-        if (latest.fulfilmentMethod !== 'pickup') {
-          throw badRequest('Pickup verification is only available for pickup orders');
-        }
-        if (
-          latest.warehouse.stage === 'collected'
-          || latest.status === 'delivered'
-          || latest.warehouse.pickupVerifiedAt
-          || latest.warehouse.pickupPinUsedAt
-        ) {
-          throw badRequest('This customer pickup has already been verified');
-        }
-        if (latest.warehouse.stage !== 'ready_pickup') {
-          throw badRequest('Order is not ready for customer pickup');
-        }
-        throw badRequest('The customer pickup PIN is incorrect');
-      }
-      if (!current.inventoryCommittedAt && current.inventoryReservedAt) {
-        await inventoryRepository.commit(current.items);
-      }
-      const updated = normalize(updatedDoc);
+            inventoryCommittedAt: verifiedAt,
+            'inventoryReservation.state': 'committed',
+            'inventoryReservation.committedAt': verifiedAt
+          }, $inc: { stateVersion: 1 } },
+          { new: true, runValidators: true, ...sessionOptions(getActiveMongoSession()) }
+        ).lean();
+        if (!final) throw conflict('The pickup changed before inventory commitment completed');
+        return normalize(final);
+      });
       await this.activity({
         orderNumber,
         type: 'pickup_completed',
@@ -442,7 +490,8 @@ export const warehouseRepository = {
       return updated;
     }
 
-    // Memory mode: validate and mutate synchronously so concurrent requests cannot both win.
+    // Memory mode: run through the isolated transaction draft so inventory and order changes roll back together.
+    return runInTransaction(async () => {
     const record = memoryStore.orders.find((order) => order.orderNumber === orderNumber);
     if (!record) throw notFound('Order not found');
     const current = normalize(record);
@@ -468,6 +517,11 @@ export const warehouseRepository = {
 
     const verifiedAt = new Date();
     const verifiedAtIso = verifiedAt.toISOString();
+    if (record.inventoryReservedAt && !record.inventoryCommittedAt
+      && (!record.inventoryReservation?.state || record.inventoryReservation.state === 'reserved')) {
+      record.inventoryReservation = { ...(record.inventoryReservation || {}), state: 'commit_pending' };
+      await inventoryRepository.commit(record.items);
+    }
     record.warehouse = {
       ...record.warehouse,
       stage: 'collected',
@@ -478,12 +532,14 @@ export const warehouseRepository = {
     };
     record.status = 'delivered';
     record.inventoryCommittedAt = verifiedAtIso;
+    record.inventoryReservation = {
+      ...(record.inventoryReservation || {}),
+      state: 'committed',
+      committedAt: verifiedAtIso
+    };
+    record.stateVersion = (record.stateVersion || 0) + 1;
     record.updatedAt = verifiedAtIso;
-    const shouldCommitInventory = !current.inventoryCommittedAt && Boolean(current.inventoryReservedAt);
     const updated = normalize(record);
-    if (shouldCommitInventory) {
-      await inventoryRepository.commit(updated.items);
-    }
     await this.activity({
       orderNumber,
       type: 'pickup_completed',
@@ -491,6 +547,7 @@ export const warehouseRepository = {
       user
     });
     return updated;
+    });
   },
 
   async handover(orderNumber, user) {
