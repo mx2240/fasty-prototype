@@ -174,43 +174,97 @@ The role selector is a simulated profile switcher with no password. Backend role
 protect admin, warehouse and rider endpoints; switching the client selector does not grant
 unauthorized API access.
 
-## Controlled online demonstration architecture
+## Staging deployment architecture
 
-The intended hosting split is:
+Staging runs as two separately hosted services plus a dedicated staging database. This repository
+does not create, configure or deploy any of them.
 
-1. **Vercel services:** the root `vercel.json` defines a public Vite `client` service and an
-   Express-compatible `server` service. `/` routes to the client and `/api/*` routes to the API.
-   The server service uses `server/api/index.js` as its Vercel Function entrypoint.
-2. **Database:** use a dedicated MongoDB Atlas database for demonstration data only. Set
-   `DB_MODE=mongodb` and a private `MONGODB_URI` on the server service.
+1. **Frontend (Vercel):** the React/Vite client is deployed as a static Vercel project built from
+   `client/`. The only Vercel configuration in this repository is `client/vercel.json`, which
+   rewrites every route to `/index.html` so `/demo`, `/shop`, `/cart`, `/checkout`, `/admin/*`,
+   `/warehouse/*` and `/rider/*` refresh through the SPA entry point. There is **no root
+   `vercel.json`**, and the Express API is **not** deployed to Vercel.
+2. **Backend (Render):** `server/` runs as a separate Render web service exposing the Express API
+   on its own HTTPS domain. The API lives under `/api/v1` on that domain.
+3. **Database:** the Render backend connects to a dedicated staging MongoDB database
+   (`DB_MODE=mongodb` + `MONGODB_URI`). It must never point at the production database.
 
-See [`DEPLOYMENT_CHECKLIST.md`](./DEPLOYMENT_CHECKLIST.md) for provider-neutral setup, smoke tests
-and stop conditions. No provider accounts or services are created automatically.
+Current staging endpoints:
 
-Required deployment variables:
+| Item | Value |
+| --- | --- |
+| Frontend URL | `https://fasty-staging.vercel.app` |
+| Backend URL | `https://fasty-backend-staging-9qv4.onrender.com` |
+| API base | `https://fasty-backend-staging-9qv4.onrender.com/api/v1` |
 
-| App | Variable | Purpose |
+> **Verification note:** these values describe the intended staging topology. Dashboard state
+> (Vercel project settings, Render environment variables, which MongoDB database is selected) is
+> **not verified** by this document — every setting must be checked directly in the Vercel and
+> Render hosting dashboards before a demonstration.
+
+### Required staging environment variables
+
+Frontend and backend are configured independently. Backend secrets never belong in Vercel.
+
+| Host | Variable | Purpose |
 | --- | --- | --- |
-| Vercel client | `VITE_API_BASE_URL` | Public HTTPS API base, for example `https://demo-api.example/api/v1` |
-| API host | `DB_MODE` | `mongodb` for persistent demonstration storage |
-| API host | `MONGODB_URI` | Private Atlas connection string; never put this in Vite |
-| API host | `CLIENT_ORIGIN` | Exact deployed frontend origin for CORS |
-| API host | `HOST`, `PORT`, `NODE_ENV` | Runtime binding and environment label |
-| API host | `DEMO_AUTH_ENABLED` | `false` for public staging; `true` only behind controlled access |
-| API host | `DEMO_ACCESS_KEY` | Private server-only gate when built-in demo login is enabled |
-| API host | `SESSION_TTL_MS` | Demo session lifetime in milliseconds |
-| API host | `API_RATE_LIMIT_WINDOW_MS`, `API_RATE_LIMIT_MAX` | API request throttle |
-| API host | `AUTH_RATE_LIMIT_MAX` | Demo-login throttle |
+| Vercel (frontend) | `VITE_API_BASE_URL` | Public HTTPS API base, baked in **at build time**; staging value is `https://fasty-backend-staging-9qv4.onrender.com/api/v1` |
+| Render (backend) | `DB_MODE` | `mongodb` for persistent staging storage |
+| Render (backend) | `MONGODB_URI` | Private connection string for the **staging** MongoDB database; never in Vercel or any `VITE_*` variable |
+| Render (backend) | `CLIENT_ORIGIN` | Exact deployed Vercel origin for CORS; staging value is `https://fasty-staging.vercel.app` |
+| Render (backend) | `HOST`, `PORT`, `NODE_ENV` | Runtime binding and environment label |
+| Render (backend) | `DEMO_AUTH_ENABLED` | Configuration guidance (not a verified Render dashboard value): `false` for public deployments — never expose unrestricted demo authentication; `true` only for a protected staging demo that requires a strong server-only `DEMO_ACCESS_KEY` |
+| Render (backend) | `DEMO_ACCESS_KEY` | Private server-only gate when built-in demo login is enabled |
+| Render (backend) | `SESSION_TTL_MS` | Demo session lifetime in milliseconds |
+| Render (backend) | `API_RATE_LIMIT_WINDOW_MS`, `API_RATE_LIMIT_MAX` | API request throttle |
+| Render (backend) | `AUTH_RATE_LIMIT_MAX` | Demo-login throttle |
 
-The Vite API URL is public configuration, not a secret. Do not place MongoDB URIs, tokens or
-credentials in any `VITE_*` variable. Use a separate Atlas database and fictional seed data for
-the demonstration environment; never reuse production data. Memory mode is suitable for local
-walkthroughs only and is not persistent across restarts.
+**Build-time frontend configuration:** `client/src/api/client.js` reads
+`import.meta.env.VITE_API_BASE_URL` when the client bundle is built. The variable must therefore be
+set in the Vercel project's environment settings **before each build**, and the frontend must be
+rebuilt for a change to take effect. Vite inlines it into the public bundle, so it is public
+configuration, not a secret: it must be the Render API base above, with `/api/v1` included exactly
+once. Never place MongoDB URIs, tokens or credentials in any `VITE_*` variable.
+
+**CORS:** `server/src/app.js` allows only the origins parsed from `CLIENT_ORIGIN` (a
+comma-separated list), so `CLIENT_ORIGIN` must exactly match the deployed Vercel origin, including
+scheme. A mismatch causes browser CORS failures even when the API itself is healthy.
+
+**Database:** `server/src/config/env.js` requires a valid `MONGODB_URI` whenever `DB_MODE=mongodb`
+(and refuses to start with `NODE_ENV=production` otherwise). The staging `MONGODB_URI` must target
+the intended **staging** MongoDB database — never the production one — because the startup seed
+writes the fictional catalogue, demo users and theme data into it.
+
+### Staging vs production settings
+
+| Setting | Staging | Production (not configured by this repository) |
+| --- | --- | --- |
+| Frontend | Vercel project `fasty-staging.vercel.app` | Separate frontend project/domain |
+| Backend | Render service `fasty-backend-staging-9qv4.onrender.com` | Separate backend service |
+| `VITE_API_BASE_URL` | Staging Render API base | Production API base |
+| `CLIENT_ORIGIN` | `https://fasty-staging.vercel.app` | Exact production frontend origin |
+| `MONGODB_URI` | Staging MongoDB database only | Production database — never reused for staging |
+| `DEMO_AUTH_ENABLED` | `false` for public deployments; `true` only for a protected staging demo with a strong `DEMO_ACCESS_KEY` | `false` unless gated by an access gateway |
+
+These rows are configuration guidance for the intended staging topology, not verified live Render
+dashboard settings: public deployments must not expose unrestricted demo authentication, and a
+protected staging demo may enable it only together with a strong server-only `DEMO_ACCESS_KEY`.
+Confirm the actual value in the Render dashboard before any demonstration.
+
+Actual MongoDB URIs, credentials, tokens and other secret values are intentionally never written
+down here or in any committed file. Memory mode (`DB_MODE=memory`) is for local walkthroughs only:
+it is not persistent across restarts and is not used for staging.
+
+See [`DEPLOYMENT_CHECKLIST.md`](./DEPLOYMENT_CHECKLIST.md) for the staging setup checklist, the
+staging smoke test and stop conditions. No provider accounts or services are created automatically.
 
 ### Security assessment and deployment blockers
 
 - Local development keeps the convenient fictional profile selector. In production,
-  `DEMO_AUTH_ENABLED` defaults to false; enabling it requires a server-only `DEMO_ACCESS_KEY`.
+  `DEMO_AUTH_ENABLED` defaults to false, and public deployments should not expose unrestricted demo
+  authentication at all; enabling it is permitted only for a protected staging demo behind a strong,
+  server-only `DEMO_ACCESS_KEY`. As with the tables above, this is configuration guidance rather
+  than a statement of verified live Render dashboard settings.
 - Staff routes are protected by backend `requireRole` middleware. Frontend route protection is only
   a UX layer and is not relied on for authorization.
 - Customer-owned order lookup requires a valid customer session and ownership. Guest prototype

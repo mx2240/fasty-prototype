@@ -8,7 +8,14 @@ import { env } from '../config/env.js';
 import { memoryStore } from '../repositories/memoryStore.js';
 import { PaymentAttempt } from '../models/PaymentAttempt.js';
 import { Promotion } from '../models/Promotion.js';
-import { getActiveMongoSession, sessionOptions } from '../repositories/transactionSession.js';
+import { getActiveMongoSession, sessionOptions, applySession } from '../repositories/transactionSession.js';
+
+/**
+ * A promotion reference is only castable to an ObjectId when it is a 24-hex
+ * string. Anything else must fall through to the code lookup so legacy or
+ * foreign references fail closed with 400 instead of a mongoose cast error.
+ */
+const isObjectIdLike = (value) => /^[a-f\d]{24}$/i.test(String(value));
 
 const finalize = async (order, actor, decisionNote = '') => runInTransaction(async () => {
   const now = new Date();
@@ -48,12 +55,35 @@ const finalize = async (order, actor, decisionNote = '') => runInTransaction(asy
   if (order.promotion?.promotionId) {
     const promotionId = order.promotion.promotionId;
     if (env.dbMode === 'mongodb') {
-      const result = await Promotion.updateOne(
-        { $or: [{ _id: promotionId }, { code: promotionId }] },
+      const promotionMatches = isObjectIdLike(promotionId)
+        ? [{ _id: promotionId }, { code: promotionId }]
+        : [{ code: promotionId }];
+      // The positive-usage guard keeps $inc from driving usageCount below zero,
+      // mirroring the memory implementation's Math.max(0, ...) floor. It is a
+      // conditional atomic update, so concurrent approvals cannot over-decrement.
+      const decremented = await Promotion.updateOne(
+        { $or: promotionMatches, usageCount: { $gt: 0 } },
         { $inc: { usageCount: -1 } },
         sessionOptions(getActiveMongoSession())
       );
-      if (result.matchedCount !== 1) throw badRequest('Unable to decrement promotion usage');
+      if (decremented.matchedCount !== 1) {
+        const promotion = await applySession(
+          Promotion.findOne({ $or: promotionMatches }),
+          getActiveMongoSession()
+        ).lean();
+        // Fail closed (and roll back the cancellation) when the promotion is
+        // missing; when it exists at zero the approval proceeds as a no-op,
+        // exactly like the memory floor. Legacy null/negative counters are
+        // normalized to the same non-negative floor.
+        if (!promotion) throw badRequest('Unable to decrement promotion usage');
+        if (promotion.usageCount == null || promotion.usageCount < 0) {
+          await Promotion.updateOne(
+            { _id: promotion._id },
+            { $set: { usageCount: 0 } },
+            sessionOptions(getActiveMongoSession())
+          );
+        }
+      }
     } else {
       const promotion = memoryStore.promotions.find((item) => item.id === promotionId || item.code === promotionId);
       if (!promotion) throw badRequest('Unable to decrement promotion usage');

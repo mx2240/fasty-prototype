@@ -1,37 +1,34 @@
 /**
- * One-off maintenance script for databases created before Promotion.usageCount
- * existed. It is intentionally not imported by the server or the test suites
- * and must be run manually with DB_MODE=mongodb configured.
+ * Safely backfills Promotion.usageCount for databases created before the field
+ * existed. Defaults to a read-only dry run; writes require explicit apply and
+ * exact database confirmation. See docs/promotion-usage-backfill.md.
  */
 import mongoose from 'mongoose';
+import { resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { env } from '../src/config/env.js';
 import { Promotion } from '../src/models/Promotion.js';
 import { Order } from '../src/models/Order.js';
+import { runPromotionUsageBackfill } from './promotionUsageBackfill.js';
 
-async function run() {
-  if (env.dbMode !== 'mongodb') {
-    throw new Error('Set DB_MODE=mongodb and MONGODB_URI before running this backfill.');
-  }
-  await mongoose.connect(env.mongodbUri);
-  try {
-    const promotions = await Promotion.find().lean();
-    for (const promotion of promotions) {
-      const filters = [];
-      if (promotion.code) filters.push({ 'promotion.code': promotion.code });
-      filters.push({ 'promotion.promotionId': String(promotion._id) });
-      const usageCount = await Order.countDocuments({
-        status: { $ne: 'cancelled' },
-        $or: filters
-      });
-      await Promotion.updateOne({ _id: promotion._id }, { $set: { usageCount } });
-    }
-    console.log(`[backfill] Updated usageCount for ${promotions.length} promotions`);
-  } finally {
-    await mongoose.disconnect();
-  }
+async function main() {
+  await runPromotionUsageBackfill({
+    argv: process.argv.slice(2),
+    dbMode: env.dbMode,
+    mongodbUri: env.mongodbUri,
+    connect: (uri) => mongoose.connect(uri),
+    disconnect: () => mongoose.disconnect(),
+    getDatabaseName: () => mongoose.connection.db?.databaseName,
+    startSession: () => mongoose.startSession(),
+    Promotion,
+    Order
+  });
 }
 
-run().catch((error) => {
-  console.error('[backfill] Failed:', error.message);
-  process.exitCode = 1;
-});
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  main().catch(() => {
+    // Driver errors can contain connection details, so never print their text.
+    console.error('[backfill] Failed; error details suppressed to protect connection information.');
+    process.exitCode = 1;
+  });
+}

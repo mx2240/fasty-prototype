@@ -468,3 +468,200 @@ describe('Stage 3.6B cross-role HTTP acceptance', () => {
     assert.ok(stats.recentOrders.some((order) => order.orderNumber === pending.payload.data.orderNumber));
   });
 });
+
+describe('promotion usage lifecycle (Stage 3.4C)', () => {
+  function seedLifecyclePromotion(code, overrides = {}) {
+    const promotion = {
+      id: `promo-${code.toLowerCase()}`,
+      promotionId: `promo-${code.toLowerCase()}`,
+      code,
+      title: `${code} lifecycle promotion`,
+      description: '',
+      discountType: 'fixed',
+      value: 10,
+      minOrderValueGhs: 0,
+      categories: [],
+      productIds: [],
+      isActive: true,
+      usageLimit: 10,
+      usageCount: 0,
+      startDate: new Date('2020-01-01').toISOString(),
+      endDate: new Date('2099-01-01').toISOString(),
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+      ...overrides
+    };
+    memoryStore.promotions.push(promotion);
+    return promotion;
+  }
+
+  const lifecyclePromotion = (code) => memoryStore.promotions.find((item) => item.code === code);
+  const lifecycleOrder = (orderNumber) => memoryStore.orders.find((item) => item.orderNumber === orderNumber);
+  const lifecycleProduct = () => memoryStore.products.find((product) => product.id === 'prd-plantain');
+
+  const requestCancellation = (customer, orderNumber) => request(`/orders/${orderNumber}/cancel`, {
+    method: 'POST',
+    token: customer.token,
+    body: { reason: 'changed_mind', note: 'Stage 3.4C lifecycle check' }
+  });
+
+  const decideCancellation = (admin, orderNumber, decision, note) =>
+    request(`/admin/orders/${orderNumber}/cancellation`, {
+      method: 'POST',
+      token: admin,
+      body: { decision, note }
+    });
+
+  it('keeps promotion usage unchanged when a cancellation request is rejected', async () => {
+    const customer = await registerCustomer('lifecycle-reject');
+    const admin = await demoLogin('admin.demo@fasty.example');
+    seedLifecyclePromotion('LIFERECT10');
+
+    const checkout = await prepaidOrder(customer.token, {
+      quantity: 1, idempotencyKey: 'lifecycle-reject-001', promoCode: 'LIFERECT10'
+    });
+    assert.equal(checkout.status, 201);
+    const orderNumber = checkout.payload.data.orderNumber;
+    const promo = lifecyclePromotion('LIFERECT10');
+    const product = lifecycleProduct();
+    assert.equal(promo.usageCount, 1);
+    assert.equal(product.reserved, 1);
+    const priorStatus = lifecycleOrder(orderNumber).status;
+
+    const requested = await requestCancellation(customer, orderNumber);
+    assert.equal(requested.status, 200);
+    assert.equal(promo.usageCount, 1);
+
+    const rejected = await decideCancellation(admin, orderNumber, 'reject', 'Keep the order');
+    assert.equal(rejected.status, 200);
+
+    assert.equal(lifecyclePromotion('LIFERECT10').usageCount, 1);
+    const record = lifecycleOrder(orderNumber);
+    assert.equal(record.status, priorStatus);
+    assert.equal(record.cancellation.status, 'rejected');
+    assert.equal(record.inventoryReservation.state, 'reserved');
+    assert.equal(lifecycleProduct().reserved, 1);
+  });
+
+  it('decrements promotion usage exactly once when concurrent duplicate approvals race', async () => {
+    const customer = await registerCustomer('lifecycle-race');
+    const admin = await demoLogin('admin.demo@fasty.example');
+    seedLifecyclePromotion('LIFERACE10');
+
+    const checkout = await prepaidOrder(customer.token, {
+      quantity: 1, idempotencyKey: 'lifecycle-race-001', promoCode: 'LIFERACE10'
+    });
+    assert.equal(checkout.status, 201);
+    const orderNumber = checkout.payload.data.orderNumber;
+    const promo = lifecyclePromotion('LIFERACE10');
+    const product = lifecycleProduct();
+    assert.equal(promo.usageCount, 1);
+    assert.equal(product.reserved, 1);
+
+    assert.equal((await requestCancellation(customer, orderNumber)).status, 200);
+    assert.equal(promo.usageCount, 1);
+
+    const decisions = await Promise.all([
+      decideCancellation(admin, orderNumber, 'approve', 'Approved once'),
+      decideCancellation(admin, orderNumber, 'approve', 'Duplicate approval')
+    ]);
+    assert.equal(decisions.filter((item) => item.status === 200).length, 1);
+    assert.equal(decisions.filter((item) => [400, 409].includes(item.status)).length, 1);
+
+    assert.equal(lifecyclePromotion('LIFERACE10').usageCount, 0);
+    assert.equal(lifecycleProduct().reserved, 0);
+    const record = lifecycleOrder(orderNumber);
+    assert.equal(record.status, 'cancelled');
+    assert.equal(record.cancellation.status, 'approved');
+    assert.equal(record.inventoryReservation.state, 'released');
+    const approvals = memoryStore.warehouseActivities.filter(
+      (item) => item.orderNumber === orderNumber && item.type === 'cancellation_approved'
+    );
+    assert.equal(approvals.length, 1);
+  });
+
+  it('retains the checkout promotion increment after a definitive payment failure', async () => {
+    const customer = await registerCustomer('lifecycle-payment');
+    seedLifecyclePromotion('LIFEPAY10');
+
+    const checkout = await prepaidOrder(customer.token, {
+      quantity: 1, idempotencyKey: 'lifecycle-payment-001', promoCode: 'LIFEPAY10'
+    });
+    assert.equal(checkout.status, 201);
+    const orderNumber = checkout.payload.data.orderNumber;
+    const promo = lifecyclePromotion('LIFEPAY10');
+    const product = lifecycleProduct();
+    assert.equal(promo.usageCount, 1);
+    assert.equal(product.reserved, 1);
+
+    const failed = await request(`/orders/${orderNumber}/payment`, {
+      method: 'POST',
+      token: customer.token,
+      idempotencyKey: 'lifecycle-payment-fail-001',
+      body: { outcome: 'failure', paymentMethod: 'momo_mtn_simulated' }
+    });
+    assert.equal(failed.status, 200);
+    assert.equal(failed.payload.data.status, 'simulated_failed');
+
+    const record = lifecycleOrder(orderNumber);
+    assert.equal(record.status, 'payment_failed');
+    assert.equal(record.inventoryReservation.state, 'released');
+    assert.equal(lifecycleProduct().reserved, 0);
+    assert.equal(lifecyclePromotion('LIFEPAY10').usageCount, 1);
+  });
+
+  it('floors promotion usage at zero when approving a cancellation', async () => {
+    const customer = await registerCustomer('lifecycle-floor');
+    const admin = await demoLogin('admin.demo@fasty.example');
+    seedLifecyclePromotion('LIFEFLOOR10');
+
+    const checkout = await prepaidOrder(customer.token, {
+      quantity: 1, idempotencyKey: 'lifecycle-floor-001', promoCode: 'LIFEFLOOR10'
+    });
+    assert.equal(checkout.status, 201);
+    const orderNumber = checkout.payload.data.orderNumber;
+    const promo = lifecyclePromotion('LIFEFLOOR10');
+    const product = lifecycleProduct();
+    assert.equal(promo.usageCount, 1);
+
+    promo.usageCount = 0;
+
+    assert.equal((await requestCancellation(customer, orderNumber)).status, 200);
+    const approved = await decideCancellation(admin, orderNumber, 'approve', 'Floor check');
+    assert.equal(approved.status, 200);
+
+    assert.equal(lifecyclePromotion('LIFEFLOOR10').usageCount, 0);
+    assert.equal(lifecycleOrder(orderNumber).status, 'cancelled');
+    assert.equal(lifecycleProduct().reserved, 0);
+  });
+
+  it('fails closed without side effects when the order promotion reference cannot be resolved', async () => {
+    const customer = await registerCustomer('lifecycle-unresolved');
+    const admin = await demoLogin('admin.demo@fasty.example');
+    seedLifecyclePromotion('LIFEFAIL10');
+
+    const checkout = await prepaidOrder(customer.token, {
+      quantity: 1, idempotencyKey: 'lifecycle-fail-001', promoCode: 'LIFEFAIL10'
+    });
+    assert.equal(checkout.status, 201);
+    const orderNumber = checkout.payload.data.orderNumber;
+    const promo = lifecyclePromotion('LIFEFAIL10');
+    const product = lifecycleProduct();
+    assert.equal(promo.usageCount, 1);
+
+    assert.equal((await requestCancellation(customer, orderNumber)).status, 200);
+    const record = lifecycleOrder(orderNumber);
+    record.promotion = { ...record.promotion, promotionId: 'unresolvable-promotion-ref' };
+
+    const approved = await decideCancellation(admin, orderNumber, 'approve', 'Unresolved promotion');
+    assert.equal(approved.status, 400);
+    assert.match(approved.payload.error.message, /Unable to decrement promotion usage/);
+
+    assert.equal(lifecyclePromotion('LIFEFAIL10').usageCount, 1);
+    const after = lifecycleOrder(orderNumber);
+    assert.equal(after.status, 'cancellation_requested');
+    assert.equal(after.cancellation.status, 'pending');
+    assert.equal(after.inventoryReservation.state, 'reserved');
+    assert.equal(lifecycleProduct().reserved, 1);
+  });
+});
