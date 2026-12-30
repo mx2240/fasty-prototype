@@ -41,6 +41,8 @@ import {
 import { rememberOrder } from '../utils/orderStorage.js';
 import {
   clearPaymentRecovery,
+  createRecoveryCheckoutKey,
+  createRecoveryPaymentKey,
   readPaymentRecovery,
   storePaymentRecovery,
   updatePaymentRecovery

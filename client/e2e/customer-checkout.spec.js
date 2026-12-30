@@ -138,7 +138,7 @@ test.beforeEach(async ({ page }) => {
     if (dialog.type() === 'prompt') await dialog.accept(DEMO_ACCESS_KEY);
     else await dialog.dismiss();
   });
-  await page.goto('/');
+  await page.goto('/demo');
   await expect(page.locator('#demo-profile')).toBeVisible();
   await expect(page.locator(`#demo-profile option[value="${CUSTOMER_EMAIL}"]`)).toHaveCount(1);
   await page.locator('#demo-profile').selectOption(CUSTOMER_EMAIL);
