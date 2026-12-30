@@ -18,7 +18,8 @@ import {
   createPrepaidOrder,
   getCheckoutConfig,
   getOrder,
-  getOrderPaymentStatus
+  getOrderPaymentStatus,
+  PREPAID_REQUEST_TIMEOUT_MS
 } from '../api/endpoints.js';
 import { PromoCodeForm } from '../components/cart/PromoCodeForm.jsx';
 import { Alert } from '../components/ui/Alert.jsx';
@@ -39,6 +40,7 @@ import {
   validateCheckoutForm
 } from '../utils/checkoutForm.js';
 import { rememberOrder } from '../utils/orderStorage.js';
+import { runWithSubmittingState } from '../utils/submissionState.js';
 import {
   clearPaymentRecovery,
   createRecoveryCheckoutKey,
@@ -81,6 +83,7 @@ export function CheckoutPage() {
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [paymentOutcome, setPaymentOutcome] = useState(null);
   const [checkoutIdempotencyKey, setCheckoutIdempotencyKey] = useState('');
+  const [checkoutRecoveryPending, setCheckoutRecoveryPending] = useState(false);
   const [selectedPaymentOutcome, setSelectedPaymentOutcome] = useState('');
   const [recoveryOrder, setRecoveryOrder] = useState(null);
 
@@ -147,6 +150,36 @@ export function CheckoutPage() {
     if (!recovery?.checkoutKey) return;
 
     setCheckoutIdempotencyKey(recovery.checkoutKey);
+    if (recovery.phase === 'checkout' && !recovery.orderNumber && recovery.checkoutPayload) {
+      setCheckoutRecoveryPending(true);
+      const savedPayload = recovery.checkoutPayload;
+      setForm((current) => {
+        let restored = current;
+        for (const field of [
+          'customerName',
+          'customerPhone',
+          'fulfilmentMethod',
+          'deliveryArea',
+          'deliveryAddress',
+          'notes',
+          'paymentMethod'
+        ]) {
+          if (typeof savedPayload[field] === 'string') {
+            restored = updateCheckoutField(restored, field, savedPayload[field]);
+          }
+        }
+        return restored;
+      });
+      if (savedPayload.fulfilmentMethod === 'delivery' && typeof savedPayload.deliveryArea === 'string') {
+        setDeliveryArea(savedPayload.deliveryArea);
+      }
+    }
+    if (['pending', 'success', 'failure'].includes(recovery.paymentOutcome)) {
+      setSelectedPaymentOutcome(recovery.paymentOutcome);
+    }
+    if (recovery.paymentUncertain) {
+      setPaymentOutcome({ outcome: 'unknown', status: 'unknown' });
+    }
     if (recovery.orderNumber) {
       getOrder(recovery.orderNumber, demoToken)
         .then((payload) => {
@@ -158,6 +191,15 @@ export function CheckoutPage() {
           });
           if (order?.payment?.status === 'simulated_paid' || order?.payment?.status === 'simulated_failed') {
             rememberOrder(order.orderNumber);
+            clearPaymentRecovery(demoUser.id);
+            setPaymentOutcome({
+              outcome: order.payment.status === 'simulated_paid' ? 'success' : 'failure',
+              status: order.payment.status
+            });
+            if (order.payment.status === 'simulated_paid') {
+              clearCart();
+              navigate(`/orders/${encodeURIComponent(order.orderNumber)}/confirmation`);
+            }
           }
         })
         .catch(() => {
@@ -198,162 +240,219 @@ export function CheckoutPage() {
       return;
     }
 
-    const nextErrors = validate();
-    setErrors(nextErrors);
-    if (Object.keys(nextErrors).length > 0) {
-      setSubmitError('Please correct the highlighted fields before placing your demo order.');
-      return;
+    const existingOrderNumber = readPaymentRecovery(demoUser?.id)?.orderNumber;
+    if (!existingOrderNumber) {
+      const nextErrors = validate();
+      setErrors(nextErrors);
+      if (Object.keys(nextErrors).length > 0) {
+        setSubmitError('Please correct the highlighted fields before placing your demo order.');
+        return;
+      }
     }
 
-    setIsSubmitting(true);
+
     try {
-      const payload = {
-        customerName: form.customerName.trim(),
-        customerPhone: form.customerPhone.trim(),
-        fulfilmentMethod: form.fulfilmentMethod,
-        deliveryArea: form.fulfilmentMethod === 'delivery' ? form.deliveryArea : '',
-        deliveryAddress: form.fulfilmentMethod === 'delivery' ? form.deliveryAddress.trim() : '',
-        notes: form.notes.trim(),
-        paymentMethod: form.paymentMethod,
-        items: lines.map(({ product, quantity }) => ({ productId: product.id, quantity })),
-        ...(appliedPromo?.code ? { promoCode: appliedPromo.code } : {})
-      };
+      await runWithSubmittingState(async () => {
+        const payload = {
+          customerName: form.customerName.trim(),
+          customerPhone: form.customerPhone.trim(),
+          fulfilmentMethod: form.fulfilmentMethod,
+          deliveryArea: form.fulfilmentMethod === 'delivery' ? form.deliveryArea : '',
+          deliveryAddress: form.fulfilmentMethod === 'delivery' ? form.deliveryAddress.trim() : '',
+          notes: form.notes.trim(),
+          paymentMethod: form.paymentMethod,
+          items: lines.map(({ product, quantity }) => ({ productId: product.id, quantity })),
+          ...(appliedPromo?.code ? { promoCode: appliedPromo.code } : {})
+        };
 
-      if (form.paymentMethod === 'cash_on_delivery_simulated') {
-        const result = await createOrder({ ...payload, ...(demoToken ? { demoToken } : {}) });
-        clearCart();
-        rememberOrder(result.data.orderNumber);
-        notify('Legacy simulated COD order placed', 'success');
-        navigate(`/orders/${encodeURIComponent(result.data.orderNumber)}/confirmation`);
-        return;
-      }
-
-      if (!demoToken || demoUser?.role !== 'customer') {
-        setSubmitError('Select the Demo Customer profile before using prepaid simulated checkout.');
-        return;
-      }
-
-      const existingRecovery = readPaymentRecovery(demoUser.id);
-      let stableCheckoutKey = checkoutIdempotencyKey
-        || existingRecovery?.checkoutKey
-        || createRecoveryCheckoutKey();
-      setCheckoutIdempotencyKey(stableCheckoutKey);
-      storePaymentRecovery(demoUser.id, {
-        checkoutKey: stableCheckoutKey,
-        orderNumber: existingRecovery?.orderNumber || '',
-        paymentKey: existingRecovery?.paymentKey || createRecoveryPaymentKey(stableCheckoutKey),
-        stateVersion: existingRecovery?.stateVersion ?? null,
-        phase: 'checkout'
-      });
-
-      let order;
-      if (existingRecovery?.orderNumber) {
-        const existing = await getOrder(existingRecovery.orderNumber, demoToken);
-        order = existing.data;
-      } else {
-        const checkout = await createPrepaidOrder(
-          { ...payload, idempotencyKey: stableCheckoutKey },
-          demoToken,
-          stableCheckoutKey
-        );
-        order = checkout.data;
-        updatePaymentRecovery(demoUser.id, {
-          orderNumber: order.orderNumber,
-          paymentKey: createRecoveryPaymentKey(stableCheckoutKey),
-          stateVersion: Number.isInteger(order.stateVersion) ? order.stateVersion : null,
-          phase: 'payment'
-        });
-        rememberOrder(order.orderNumber);
-      }
-
-      if (order.payment?.status === 'simulated_paid' || order.payment?.status === 'simulated_failed') {
-        clearPaymentRecovery(demoUser.id);
-        setRecoveryOrder(order);
-        setPaymentOutcome({
-          outcome: order.payment.status === 'simulated_paid' ? 'success' : 'failure',
-          status: order.payment.status
-        });
-        if (order.payment.status === 'simulated_paid') {
+        if (form.paymentMethod === 'cash_on_delivery_simulated') {
+          const result = await createOrder({ ...payload, ...(demoToken ? { demoToken } : {}) });
           clearCart();
-          navigate(`/orders/${encodeURIComponent(order.orderNumber)}/confirmation`);
+          rememberOrder(result.data.orderNumber);
+          notify('Legacy simulated COD order placed', 'success');
+          navigate(`/orders/${encodeURIComponent(result.data.orderNumber)}/confirmation`);
+          return;
         }
-        return;
-      }
 
-      const currentRecovery = readPaymentRecovery(demoUser.id);
-      const resolvingPendingAttempt = Boolean(order.payment?.currentAttemptId)
-        && selectedPaymentOutcome !== 'pending';
-      const paymentKey = resolvingPendingAttempt
-        ? createRecoveryPaymentKey(stableCheckoutKey, `resolve-${selectedPaymentOutcome}`)
-        : currentRecovery?.paymentKey || createRecoveryPaymentKey(stableCheckoutKey);
-      updatePaymentRecovery(demoUser.id, {
-        orderNumber: order.orderNumber,
-        paymentKey,
-        stateVersion: Number.isInteger(order.stateVersion) ? order.stateVersion : null,
-        phase: 'payment'
-      });
+        if (!demoToken || demoUser?.role !== 'customer') {
+          setSubmitError('Select the Demo Customer profile before using prepaid simulated checkout.');
+          return;
+        }
 
-      let payment;
-      try {
-        payment = await attemptOrderPayment(
-          order.orderNumber,
-          {
-            outcome: selectedPaymentOutcome,
-            paymentMethod: form.paymentMethod,
-            expectedStateVersion: order.stateVersion
-          },
-          demoToken,
-          paymentKey
-        );
-      } catch (paymentError) {
-        const details = Array.isArray(paymentError.details)
-          ? ` (${paymentError.details.map((item) => item.message).join('; ')})`
-          : '';
-        setSubmitError(`${paymentError.message}${details}`);
-        if (paymentError.status === 0 || paymentError.name === 'AbortError') {
-          setPaymentOutcome({ outcome: 'pending', status: 'simulated_pending' });
-          setRecoveryOrder(order);
+        const existingRecovery = readPaymentRecovery(demoUser.id);
+        const prepaidPayload = !existingRecovery?.orderNumber && existingRecovery?.checkoutPayload
+          ? existingRecovery.checkoutPayload
+          : payload;
+        let stableCheckoutKey = checkoutIdempotencyKey
+          || existingRecovery?.checkoutKey
+          || createRecoveryCheckoutKey();
+        setCheckoutIdempotencyKey(stableCheckoutKey);
+        setCheckoutRecoveryPending(!existingRecovery?.orderNumber);
+        storePaymentRecovery(demoUser.id, {
+          checkoutKey: stableCheckoutKey,
+          checkoutPayload: existingRecovery?.orderNumber ? null : prepaidPayload,
+          orderNumber: existingRecovery?.orderNumber || '',
+          paymentKey: existingRecovery?.paymentKey || createRecoveryPaymentKey(stableCheckoutKey),
+          paymentOutcome: existingRecovery?.paymentOutcome || '',
+          paymentUncertain: existingRecovery?.paymentUncertain === true,
+          stateVersion: existingRecovery?.stateVersion ?? null,
+          phase: 'checkout'
+        });
+
+        let order;
+        if (existingRecovery?.orderNumber) {
+          const existing = await getOrder(existingRecovery.orderNumber, demoToken, {
+            timeoutMs: PREPAID_REQUEST_TIMEOUT_MS
+          });
+          order = existing.data;
         } else {
-          setPaymentOutcome({ outcome: 'pending', status: 'simulated_pending' });
+          let checkout;
+          try {
+            checkout = await createPrepaidOrder(
+              { ...prepaidPayload, idempotencyKey: stableCheckoutKey },
+              demoToken,
+              stableCheckoutKey
+            );
+          } catch (checkoutError) {
+            if (checkoutError.name === 'ApiTimeoutError') {
+              setSubmitError('Checkout timed out. The order may have been created, so no new order was started. Retry to check the same checkout request using its saved recovery key.');
+              return;
+            }
+            throw checkoutError;
+          }
+          order = checkout.data;
+          updatePaymentRecovery(demoUser.id, {
+            checkoutPayload: null,
+            orderNumber: order.orderNumber,
+            paymentKey: createRecoveryPaymentKey(stableCheckoutKey),
+            stateVersion: Number.isInteger(order.stateVersion) ? order.stateVersion : null,
+            phase: 'payment'
+          });
+          setCheckoutRecoveryPending(false);
+          rememberOrder(order.orderNumber);
         }
-        return;
-      }
 
-      const status = payment.data?.status;
-      setPaymentOutcome({
-        outcome: status === 'simulated_paid' ? 'success' : status === 'simulated_pending' ? 'pending' : 'failure',
-        status
-      });
+        if (order.payment?.method && methods.some((method) => method.id === order.payment.method)) {
+          setForm((current) => updateCheckoutField(current, 'paymentMethod', order.payment.method));
+        }
 
-      if (status === 'simulated_paid') {
-        clearCart();
-        rememberOrder(order.orderNumber);
-        clearPaymentRecovery(demoUser.id);
-        notify('Simulated payment successful', 'success');
-        navigate(`/orders/${encodeURIComponent(order.orderNumber)}/confirmation`);
-      } else if (status === 'simulated_pending') {
-        const statusResult = await getOrderPaymentStatus(order.orderNumber, demoToken);
-        setRecoveryOrder(order);
+        if (order.payment?.status === 'simulated_paid' || order.payment?.status === 'simulated_failed') {
+          clearPaymentRecovery(demoUser.id);
+          setRecoveryOrder(order);
+          setPaymentOutcome({
+            outcome: order.payment.status === 'simulated_paid' ? 'success' : 'failure',
+            status: order.payment.status
+          });
+          if (order.payment.status === 'simulated_paid') {
+            clearCart();
+            navigate(`/orders/${encodeURIComponent(order.orderNumber)}/confirmation`);
+          }
+          return;
+        }
+        const currentRecovery = readPaymentRecovery(demoUser.id);
+        const resolvingPendingAttempt = (
+          Boolean(order.payment?.currentAttemptId)
+          || order.payment?.status === 'simulated_pending'
+        )
+          && selectedPaymentOutcome !== 'pending'
+          && selectedPaymentOutcome !== currentRecovery?.paymentOutcome;
+        const paymentKey = resolvingPendingAttempt
+          ? createRecoveryPaymentKey(stableCheckoutKey, `resolve-${selectedPaymentOutcome}`)
+          : currentRecovery?.paymentKey || createRecoveryPaymentKey(stableCheckoutKey);
+
+
         updatePaymentRecovery(demoUser.id, {
           orderNumber: order.orderNumber,
           paymentKey,
+          paymentOutcome: selectedPaymentOutcome,
           stateVersion: Number.isInteger(order.stateVersion) ? order.stateVersion : null,
           phase: 'payment'
         });
-        setPaymentOutcome({ outcome: 'pending', status: statusResult.data?.status || 'simulated_pending' });
-      } else if (status === 'simulated_failed') {
-        rememberOrder(order.orderNumber);
-        clearPaymentRecovery(demoUser.id);
-        notify('Simulated payment failed', 'error');
-        setRecoveryOrder(order);
-      }
+
+        let payment;
+        try {
+          payment = await attemptOrderPayment(
+            order.orderNumber,
+            {
+              outcome: selectedPaymentOutcome,
+              paymentMethod: order.payment?.method || form.paymentMethod,
+              expectedStateVersion: order.stateVersion
+            },
+            demoToken,
+            paymentKey,
+            { timeoutMs: PREPAID_REQUEST_TIMEOUT_MS }
+          );
+        } catch (paymentError) {
+          const details = Array.isArray(paymentError.details)
+            ? ` (${paymentError.details.map((item) => item.message).join('; ')})`
+            : '';
+          const paymentResultUnknown = paymentError.name === 'ApiTimeoutError'
+            || paymentError.status === 0
+            || paymentError.name === 'AbortError';
+          setSubmitError(paymentError.name === 'ApiTimeoutError'
+            ? `Payment timed out. The server may have completed it. Order ${order.orderNumber} and its recovery key are saved; retry the same selected outcome to safely recover this order.`
+            : `${paymentError.message}${details}`);
+          updatePaymentRecovery(demoUser.id, {
+            orderNumber: order.orderNumber,
+            paymentKey,
+            paymentOutcome: selectedPaymentOutcome,
+            paymentUncertain: paymentResultUnknown,
+            stateVersion: Number.isInteger(order.stateVersion) ? order.stateVersion : null,
+            phase: 'payment'
+          });
+          setPaymentOutcome(paymentResultUnknown
+            ? { outcome: 'unknown', status: 'unknown' }
+            : { outcome: 'pending', status: 'simulated_pending' });
+          setRecoveryOrder(order);
+          return;
+        }
+
+        const status = payment.data?.status;
+        updatePaymentRecovery(demoUser.id, {
+          orderNumber: order.orderNumber,
+          paymentKey,
+          paymentOutcome: selectedPaymentOutcome,
+          paymentUncertain: false,
+          stateVersion: Number.isInteger(order.stateVersion) ? order.stateVersion : null,
+          phase: 'payment'
+        });
+        setPaymentOutcome({
+          outcome: status === 'simulated_paid' ? 'success' : status === 'simulated_pending' ? 'pending' : 'failure',
+          status
+        });
+
+        if (status === 'simulated_paid') {
+          clearCart();
+          rememberOrder(order.orderNumber);
+          clearPaymentRecovery(demoUser.id);
+          notify('Simulated payment successful', 'success');
+          navigate(`/orders/${encodeURIComponent(order.orderNumber)}/confirmation`);
+        } else if (status === 'simulated_pending') {
+          setRecoveryOrder(order);
+          updatePaymentRecovery(demoUser.id, {
+            orderNumber: order.orderNumber,
+            paymentKey,
+            paymentOutcome: selectedPaymentOutcome,
+            paymentUncertain: false,
+            stateVersion: Number.isInteger(order.stateVersion) ? order.stateVersion : null,
+            phase: 'payment'
+          });
+          const statusResult = await getOrderPaymentStatus(order.orderNumber, demoToken, {
+            timeoutMs: PREPAID_REQUEST_TIMEOUT_MS
+          });
+          setPaymentOutcome({ outcome: 'pending', status: statusResult.data?.status || 'simulated_pending' });
+        } else if (status === 'simulated_failed') {
+          rememberOrder(order.orderNumber);
+          clearPaymentRecovery(demoUser.id);
+          notify('Simulated payment failed', 'error');
+          setRecoveryOrder(order);
+        }
+      }, setIsSubmitting);
     } catch (err) {
       const details = Array.isArray(err.details)
         ? ` (${err.details.map((item) => item.message).join('; ')})`
         : '';
       setSubmitError(`${err.message}${details}`);
-    } finally {
-      setIsSubmitting(false);
     }
   };
 
@@ -407,6 +506,12 @@ export function CheckoutPage() {
           'Fictional sample data only. Do not enter real customer information or payment credentials.'}
       </Alert>
 
+      {checkoutRecoveryPending && (
+        <Alert tone="info" title="Checkout response not confirmed" className="mt-4" data-testid="checkout-recovery">
+          This checkout may already have created an order. Retrying will reuse the saved request and checkout key; do not change the order details before retrying.
+        </Alert>
+      )}
+
       {recoveryOrder && recoveryOrder.payment?.status === 'simulated_pending' && (
         <Alert tone="info" title="Recovered simulated payment" className="mt-4" data-testid="payment-recovery">
           Existing order <span className="font-mono font-bold">{recoveryOrder.orderNumber}</span> is pending.
@@ -417,11 +522,16 @@ export function CheckoutPage() {
 
       {paymentOutcome && (
         <Alert
-          tone={paymentOutcome.outcome === 'success' ? 'success' : paymentOutcome.outcome === 'pending' ? 'info' : 'error'}
+          tone={paymentOutcome.outcome === 'success'
+            ? 'success'
+            : paymentOutcome.outcome === 'pending' || paymentOutcome.outcome === 'unknown'
+              ? 'info'
+              : 'error'}
           title="Simulated payment outcome"
           className="mt-4"
         >
           {paymentOutcome.outcome === 'pending' && 'The simulated payment is pending. No fulfilment is started until an explicit successful or failed outcome is received.'}
+          {paymentOutcome.outcome === 'unknown' && 'The payment response was not received. The server may have completed the request; no failure is assumed. Your order and idempotency key are saved. Select the same outcome and retry to safely recover this order.'}
           {paymentOutcome.outcome === 'failure' && 'The simulated payment failed. The server released the inventory reservation and fulfilment cannot proceed.'}
           {paymentOutcome.outcome === 'success' && 'The simulated payment succeeded. No real transaction occurred.'}
         </Alert>
@@ -456,9 +566,8 @@ export function CheckoutPage() {
                   aria-invalid={Boolean(errors.customerName)}
                   aria-describedby={errors.customerName ? 'customerName-error' : undefined}
                   placeholder="e.g. Kwame Mensah (Sample)"
-                  className={`h-11 w-full rounded-xl border bg-surface-alt px-3.5 text-sm text-ink placeholder:text-ink-muted focus:bg-surface-card ${
-                    errors.customerName ? 'border-rose-400' : 'border-surface-border focus:border-brand'
-                  }`}
+                  className={`h-11 w-full rounded-xl border bg-surface-alt px-3.5 text-sm text-ink placeholder:text-ink-muted focus:bg-surface-card ${errors.customerName ? 'border-rose-400' : 'border-surface-border focus:border-brand'
+                    }`}
                 />
                 {errors.customerName && <p id="customerName-error" className="mt-1.5 text-xs font-semibold text-rose-700">{errors.customerName}</p>}
               </div>
@@ -476,9 +585,8 @@ export function CheckoutPage() {
                   aria-invalid={Boolean(errors.customerPhone)}
                   aria-describedby={errors.customerPhone ? 'customerPhone-error' : 'customerPhone-hint'}
                   placeholder="e.g. 000-000-0000 (sample)"
-                  className={`h-11 w-full rounded-xl border bg-surface-alt px-3.5 text-sm text-ink placeholder:text-ink-muted focus:bg-surface-card ${
-                    errors.customerPhone ? 'border-rose-400' : 'border-surface-border focus:border-brand'
-                  }`}
+                  className={`h-11 w-full rounded-xl border bg-surface-alt px-3.5 text-sm text-ink placeholder:text-ink-muted focus:bg-surface-card ${errors.customerPhone ? 'border-rose-400' : 'border-surface-border focus:border-brand'
+                    }`}
                 />
                 {errors.customerPhone ? (
                   <p id="customerPhone-error" className="mt-1.5 text-xs font-semibold text-rose-700">{errors.customerPhone}</p>
@@ -513,11 +621,10 @@ export function CheckoutPage() {
               ].map(({ id, icon: Icon, title, detail }) => (
                 <label
                   key={id}
-                  className={`flex cursor-pointer items-start gap-3 rounded-xl border p-4 transition-colors ${
-                    form.fulfilmentMethod === id
-                      ? 'border-brand bg-brand-soft/60'
-                      : 'border-surface-border bg-surface-alt hover:border-brand/50'
-                  }`}
+                  className={`flex cursor-pointer items-start gap-3 rounded-xl border p-4 transition-colors ${form.fulfilmentMethod === id
+                    ? 'border-brand bg-brand-soft/60'
+                    : 'border-surface-border bg-surface-alt hover:border-brand/50'
+                    }`}
                 >
                   <input
                     type="radio"
@@ -547,9 +654,8 @@ export function CheckoutPage() {
                     value={form.deliveryArea}
                     onChange={(event) => updateField('deliveryArea', event.target.value)}
                     aria-invalid={Boolean(errors.deliveryArea)}
-                    className={`h-11 w-full rounded-xl border bg-surface-alt px-3 text-sm font-medium text-ink focus:bg-surface-card ${
-                      errors.deliveryArea ? 'border-rose-400' : 'border-surface-border focus:border-brand'
-                    }`}
+                    className={`h-11 w-full rounded-xl border bg-surface-alt px-3 text-sm font-medium text-ink focus:bg-surface-card ${errors.deliveryArea ? 'border-rose-400' : 'border-surface-border focus:border-brand'
+                      }`}
                   >
                     <option value="">Select a sample area</option>
                     {areas.map((area) => (
@@ -570,9 +676,8 @@ export function CheckoutPage() {
                     aria-invalid={Boolean(errors.deliveryAddress)}
                     aria-describedby={errors.deliveryAddress ? 'deliveryAddress-error' : 'deliveryAddress-hint'}
                     placeholder="e.g. Sample Street, Adum (fictional address)"
-                    className={`w-full rounded-xl border bg-surface-alt p-3 text-sm text-ink placeholder:text-ink-muted focus:bg-surface-card ${
-                      errors.deliveryAddress ? 'border-rose-400' : 'border-surface-border focus:border-brand'
-                    }`}
+                    className={`w-full rounded-xl border bg-surface-alt p-3 text-sm text-ink placeholder:text-ink-muted focus:bg-surface-card ${errors.deliveryAddress ? 'border-rose-400' : 'border-surface-border focus:border-brand'
+                      }`}
                   />
                   {errors.deliveryAddress ? (
                     <p id="deliveryAddress-error" className="mt-1.5 text-xs font-semibold text-rose-700">{errors.deliveryAddress}</p>
@@ -631,11 +736,10 @@ export function CheckoutPage() {
                   return (
                     <label
                       key={method.id}
-                      className={`flex cursor-pointer items-start gap-3 rounded-xl border p-3.5 transition-colors ${
-                        form.paymentMethod === method.id
-                          ? 'border-brand bg-brand-soft/60'
-                          : 'border-surface-border bg-surface-alt hover:border-brand/50'
-                      }`}
+                      className={`flex cursor-pointer items-start gap-3 rounded-xl border p-3.5 transition-colors ${form.paymentMethod === method.id
+                        ? 'border-brand bg-brand-soft/60'
+                        : 'border-surface-border bg-surface-alt hover:border-brand/50'
+                        }`}
                     >
                       <input
                         type="radio"
@@ -669,11 +773,10 @@ export function CheckoutPage() {
                 ].map((outcome) => (
                   <label
                     key={outcome.id}
-                    className={`cursor-pointer rounded-xl border p-3 transition-colors ${
-                      selectedPaymentOutcome === outcome.id
-                        ? 'border-brand bg-brand-soft/60'
-                        : 'border-surface-border bg-surface-alt hover:border-brand/50'
-                    }`}
+                    className={`cursor-pointer rounded-xl border p-3 transition-colors ${selectedPaymentOutcome === outcome.id
+                      ? 'border-brand bg-brand-soft/60'
+                      : 'border-surface-border bg-surface-alt hover:border-brand/50'
+                      }`}
                   >
                     <input
                       type="radio"

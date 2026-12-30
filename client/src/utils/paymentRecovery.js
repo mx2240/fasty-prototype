@@ -31,8 +31,15 @@ export function storePaymentRecovery(customerId, recovery) {
     session.setItem(paymentRecoveryKey(customerId), JSON.stringify({
       customerId,
       checkoutKey: typeof recovery.checkoutKey === 'string' ? recovery.checkoutKey : '',
+      checkoutPayload: recovery.checkoutPayload && typeof recovery.checkoutPayload === 'object' && !Array.isArray(recovery.checkoutPayload)
+        ? recovery.checkoutPayload
+        : null,
       orderNumber: typeof recovery.orderNumber === 'string' ? recovery.orderNumber : '',
       paymentKey: typeof recovery.paymentKey === 'string' ? recovery.paymentKey : '',
+      paymentOutcome: ['pending', 'success', 'failure'].includes(recovery.paymentOutcome)
+        ? recovery.paymentOutcome
+        : '',
+      paymentUncertain: recovery.paymentUncertain === true,
       stateVersion: Number.isInteger(recovery.stateVersion) ? recovery.stateVersion : null,
       phase: typeof recovery.phase === 'string' ? recovery.phase : 'checkout'
     }));

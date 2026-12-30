@@ -4,6 +4,7 @@ import { createRequire } from 'node:module';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { after, before, describe, it } from 'node:test';
+import { runWithSubmittingState } from '../src/utils/submissionState.js';
 
 const require = createRequire(import.meta.url);
 const esbuild = require('esbuild');
@@ -48,6 +49,79 @@ describe('customer lifecycle API contracts', () => {
     assert.equal(JSON.parse(request.options.body).idempotencyKey, 'checkout-1');
   });
 
+  it('uses a 30-second default timeout only for prepaid checkout and payment requests', async () => {
+    const calls = [];
+    globalThis.fetch = async (url, options) => {
+      calls.push({ url, options });
+      return response(200, { success: true, data: {} });
+    };
+
+    assert.equal(endpoints.PREPAID_REQUEST_TIMEOUT_MS, 30_000);
+    await endpoints.createPrepaidOrder({ idempotencyKey: 'checkout-timeout-key' }, 'demo-token', 'checkout-timeout-key');
+    await endpoints.attemptOrderPayment(
+      'FST-20261229-A1B2C3',
+      { outcome: 'success' },
+      'demo-token',
+      'payment-timeout-key'
+    );
+    await endpoints.getMyOrders('demo-token');
+
+    assert.ok(calls[0].options.signal instanceof AbortSignal);
+    assert.ok(calls[1].options.signal instanceof AbortSignal);
+    assert.equal(calls[2].options.signal, undefined);
+  });
+
+  it('distinguishes configurable prepaid and payment timeouts and always releases submit loading state', async () => {
+    const calls = [];
+    globalThis.fetch = (url, options) => {
+      calls.push({ url, options });
+      return new Promise((resolve, reject) => {
+        options.signal.addEventListener('abort', () => {
+          const error = new Error('aborted');
+          error.name = 'AbortError';
+          reject(error);
+        }, { once: true });
+      });
+    };
+
+    let isSubmitting = false;
+    const setIsSubmitting = (value) => { isSubmitting = value; };
+    await assert.rejects(
+      runWithSubmittingState(
+        () => endpoints.createPrepaidOrder(
+          { idempotencyKey: 'checkout-timeout-key' },
+          'demo-token',
+          'checkout-timeout-key',
+          { timeoutMs: 5 }
+        ),
+        setIsSubmitting
+      ),
+      (error) => error.name === 'ApiTimeoutError'
+        && error.timeoutMs === 5
+        && /may still have been processed/i.test(error.message)
+    );
+    assert.equal(isSubmitting, false);
+    assert.equal(calls[0].options.headers['Idempotency-Key'], 'checkout-timeout-key');
+    assert.equal(JSON.parse(calls[0].options.body).idempotencyKey, 'checkout-timeout-key');
+
+    await assert.rejects(
+      runWithSubmittingState(
+        () => endpoints.attemptOrderPayment(
+          'FST-20261229-A1B2C3',
+          { outcome: 'success' },
+          'demo-token',
+          'payment-timeout-key',
+          { timeoutMs: 5 }
+        ),
+        setIsSubmitting
+      ),
+      (error) => error.name === 'ApiTimeoutError' && error.timeoutMs === 5
+    );
+    assert.equal(isSubmitting, false);
+    assert.equal(calls[1].options.headers['Idempotency-Key'], 'payment-timeout-key');
+    assert.equal(JSON.parse(calls[1].options.body).outcome, 'success');
+  });
+
   it('blocks duplicate frontend submissions locally while retaining stable replay key', () => {
     let submissions = 0;
     let isSubmitting = false;
@@ -84,7 +158,9 @@ describe('customer lifecycle API contracts', () => {
     globalThis.fetch = async () => response(409, { success: false, error: { message: 'The order state has changed' } });
     await assert.rejects(
       endpoints.attemptOrderPayment('FST-20261229-A1B2C3', { outcome: 'success' }, 'demo-token', 'payment-2'),
-      (error) => error.status === 409 && /state has changed/i.test(error.message)
+      (error) => error.name === 'ApiClientError'
+        && error.status === 409
+        && /state has changed/i.test(error.message)
     );
   });
 

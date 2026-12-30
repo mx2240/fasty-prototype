@@ -43,12 +43,42 @@ test('payment recovery keys are customer-scoped and persist across simulated ref
   assert.deepEqual(readPaymentRecovery(customerId), {
     customerId,
     checkoutKey,
+    checkoutPayload: null,
     orderNumber: 'FST-20261229-A1B2C3',
     paymentKey,
+    paymentOutcome: '',
+    paymentUncertain: false,
     stateVersion: 0,
     phase: 'payment'
   });
   assert.equal(readPaymentRecovery('another-customer'), null);
+});
+
+test('checkout timeout recovery keeps the original request body and checkout key for replay', () => {
+  installSessionStorage();
+  const customerId = 'customer-checkout-timeout';
+  const checkoutKey = 'checkout-timeout-key-123456';
+  const checkoutPayload = {
+    customerName: 'Demo Customer',
+    customerPhone: '000-000-0000',
+    fulfilmentMethod: 'pickup',
+    paymentMethod: 'momo_mtn_simulated',
+    items: [{ productId: 'product-demo', quantity: 1 }]
+  };
+
+  storePaymentRecovery(customerId, {
+    checkoutKey,
+    checkoutPayload,
+    orderNumber: '',
+    paymentKey: createRecoveryPaymentKey(checkoutKey),
+    phase: 'checkout'
+  });
+  updatePaymentRecovery(customerId, { phase: 'checkout' });
+
+  const recovered = readPaymentRecovery(customerId);
+  assert.equal(recovered.checkoutKey, checkoutKey);
+  assert.deepEqual(recovered.checkoutPayload, checkoutPayload);
+  assert.equal(recovered.orderNumber, '');
 });
 
 test('payment key is derived once and updates do not generate a replacement key', () => {
@@ -64,6 +94,31 @@ test('payment key is derived once and updates do not generate a replacement key'
   assert.equal(recovered.checkoutKey, checkoutKey);
   assert.equal(recovered.paymentKey, paymentKey);
   assert.equal(recovered.paymentKey, `${checkoutKey}-payment`);
+});
+
+test('payment timeout recovery preserves order, idempotency keys and the selected outcome', () => {
+  installSessionStorage();
+  const customerId = 'customer-timeout-recovery';
+  const checkoutKey = 'checkout-timeout-key-123456';
+  const paymentKey = createRecoveryPaymentKey(checkoutKey);
+
+  storePaymentRecovery(customerId, {
+    checkoutKey,
+    orderNumber: 'FST-20261229-A1B2C3',
+    paymentKey,
+    paymentOutcome: 'success',
+    paymentUncertain: true,
+    stateVersion: 0,
+    phase: 'payment'
+  });
+  updatePaymentRecovery(customerId, { stateVersion: 0 });
+
+  const recovered = readPaymentRecovery(customerId);
+  assert.equal(recovered.checkoutKey, checkoutKey);
+  assert.equal(recovered.orderNumber, 'FST-20261229-A1B2C3');
+  assert.equal(recovered.paymentKey, paymentKey);
+  assert.equal(recovered.paymentOutcome, 'success');
+  assert.equal(recovered.paymentUncertain, true);
 });
 
 test('explicit pending-payment resolutions receive stable, distinct operation keys', () => {

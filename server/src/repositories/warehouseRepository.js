@@ -82,12 +82,15 @@ const stageLabel = (stage) => ({
   ready_pickup: 'Ready for pickup',
   collected: 'Collected'
 }[stage] || stage);
-const rejectCancelled = (order) => {
+const rejectCancellationOrTerminal = (order) => {
   if (order.status === 'cancelled') throw badRequest('Cancelled orders cannot be processed');
   if (order.cancellation?.status === 'pending' || order.status === 'cancellation_requested') {
     throw conflict('Order operations are paused while cancellation is pending review');
   }
   if (isTerminalFulfilmentOrder(order)) throw badRequest('This order is already fulfilled');
+};
+const rejectCancelled = (order) => {
+  rejectCancellationOrTerminal(order);
   assertFulfilmentEligible(order, 'Unpaid or payment-failed orders cannot enter fulfilment');
 };
 const applyPatch = (record, patch) => {
@@ -178,11 +181,15 @@ export const warehouseRepository = {
   async claim(orderNumber, user) {
     const order = await this.getOrder(orderNumber);
     if (!order) throw notFound('Order not found');
-    rejectCancelled(order);
-    if (order.warehouse.claimedBy) throw conflict('This order has already been claimed');
-    if (!['placed', 'confirmed'].includes(order.status) || order.warehouse.stage !== 'new') {
+    rejectCancellationOrTerminal(order);
+    if (!['placed', 'confirmed'].includes(order.status)) {
       throw badRequest('Only placed or confirmed incoming orders can be claimed');
     }
+    if (order.warehouse.claimedBy) throw conflict('This order has already been claimed');
+    if (order.warehouse.stage !== 'new') {
+      throw badRequest('Only placed or confirmed incoming orders can be claimed');
+    }
+    assertFulfilmentEligible(order, 'Unpaid or payment-failed orders cannot enter fulfilment');
     const patch = {
       'warehouse.stage': 'picking',
       'warehouse.claimedBy': user.id,

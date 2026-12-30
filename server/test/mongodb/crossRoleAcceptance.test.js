@@ -328,7 +328,27 @@ describe('MongoDB Stage 3.6B cross-role parity', () => {
 
     const failedStored = await context.models.Order.findOne({ orderNumber }).lean();
     assert.equal(failedStored.status, 'payment_failed');
+    assert.equal(failedStored.payment.status, 'simulated_failed');
     assert.equal(failedStored.inventoryReservation.state, 'released');
+    assert.ok(failedStored.inventoryReleasedAt);
+    assert.equal((await context.models.Product.findById(outOfStockProduct._id).lean()).reserved, 0);
+
+    const warehouse = await demoLogin('warehouse.demo@fasty.example');
+    const incoming = await request('/warehouse/orders?queue=incoming', { token: warehouse });
+    assert.equal(incoming.status, 200, JSON.stringify(incoming.payload));
+    assert.equal(incoming.payload.data.some((order) => order.orderNumber === orderNumber), false);
+
+    const claim = await request(`/warehouse/orders/${orderNumber}/claim`, {
+      method: 'POST', token: warehouse
+    });
+    assert.equal(claim.status, 400, JSON.stringify(claim.payload));
+    assert.equal(claim.payload.error.message, 'Only placed or confirmed incoming orders can be claimed');
+
+    const afterClaim = await context.models.Order.findOne({ orderNumber }).lean();
+    assert.equal(afterClaim.status, 'payment_failed');
+    assert.equal(afterClaim.inventoryReservation.state, 'released');
+    assert.ok(afterClaim.inventoryReleasedAt);
+    assert.equal((await context.models.Product.findById(outOfStockProduct._id).lean()).reserved, 0);
 
     const cancelOrder = await request('/orders/prepaid', {
       method: 'POST', token: customerToken, idempotencyKey: 'mongo-cancel-checkout-001', body: base

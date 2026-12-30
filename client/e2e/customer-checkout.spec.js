@@ -263,12 +263,22 @@ test('4. explicit failure releases inventory and the failed order cannot enter w
   await expectOrderCounts(orderNumber, { attempts: 2 });
   expect((await Product.findById(productId).lean()).reserved).toBe(0);
 
-  await page.locator('#demo-profile').selectOption(WAREHOUSE_EMAIL);
+  await page.goto('/account');
+  await expect(
+    page.locator(`#account-profile option[value="${WAREHOUSE_EMAIL}"]`)
+  ).toHaveCount(1);
+  await page.locator('#account-profile').selectOption(WAREHOUSE_EMAIL);
   await expect(page.getByRole('link', { name: 'Demo account and profile' })).toContainText('Akosua Boateng');
   const queue = await apiFromBrowser(page, '/warehouse/orders');
   expect(queue.status).toBe(200);
   expect(queue.payload.data.some((entry) => entry.orderNumber === orderNumber)).toBe(false);
-  const claim = await apiFromBrowser(page, `/warehouse/orders/${encodeURIComponent(orderNumber)}/claim`, { method: 'POST' });
+  const claim = await apiFromBrowser(
+    page,
+    `/warehouse/orders/${encodeURIComponent(orderNumber)}/claim`,
+    { method: 'POST' }
+  );
+  console.log('[Scenario 4 warehouse claim response]', JSON.stringify(claim, null, 2));
+
   expect(claim.status).toBe(400);
   expect(claim.payload.error.message).toMatch(/only placed or confirmed incoming orders can be claimed/i);
   expect((await persistedOrder(orderNumber)).status).toBe('payment_failed');
