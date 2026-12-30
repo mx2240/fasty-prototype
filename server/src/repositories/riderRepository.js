@@ -263,18 +263,66 @@ export const riderRepository = {
     } else if (!order.warehouse.qrReference || !order.rider.qrVerifiedAt) {
       throw badRequest('Verify the legacy order QR before collection');
     }
-    const updated = await this.save(orderNumber, {
+    /*
+     * Collection is one conditional state transition. The MongoDB branch issues
+     * a single atomic findOneAndUpdate whose filter re-asserts the stateVersion,
+     * lifecycle status and rider assignment that all passed the checks above;
+     * the memory branch re-checks those same guards synchronously immediately
+     * before mutating, with no await in between. Concurrent or duplicate
+     * attempts therefore cannot both succeed, cannot write a second activity
+     * record, and cannot leave a partial update behind when rejected.
+     */
+    const collectedAt = new Date();
+    const expectedVersion = Number(order.stateVersion || 0);
+    const patch = {
       status: 'out_for_delivery',
       'rider.status': 'collected',
-      'rider.collectedAt': new Date(),
+      'rider.collectedAt': collectedAt
+    };
+    return runInTransaction(async () => {
+      let updated;
+      if (env.dbMode === 'mongodb') {
+        const session = getActiveMongoSession();
+        const doc = await Order.findOneAndUpdate(
+          {
+            orderNumber,
+            stateVersion: expectedVersion,
+            status: order.status,
+            'rider.riderId': riderId,
+            'rider.status': 'assigned'
+          },
+          { $set: patch, $inc: { stateVersion: 1 } },
+          { new: true, runValidators: true, ...sessionOptions(session) }
+        ).lean();
+        if (!doc) throw conflict('Delivery changed before collection could be confirmed');
+        updated = normalize(doc);
+      } else {
+        const index = memoryStore.orders.findIndex((item) => item.orderNumber === orderNumber);
+        if (index < 0) throw notFound('Order not found');
+        const record = memoryStore.orders[index];
+        if ((record.stateVersion || 0) !== expectedVersion
+          || record.status !== order.status
+          || record.rider?.riderId !== riderId
+          || record.rider?.status !== 'assigned') {
+          throw conflict('Delivery changed before collection could be confirmed');
+        }
+        memoryStore.orders[index] = {
+          ...record,
+          status: 'out_for_delivery',
+          rider: { ...record.rider, status: 'collected', collectedAt },
+          stateVersion: expectedVersion + 1,
+          updatedAt: collectedAt.toISOString()
+        };
+        updated = normalize(memoryStore.orders[index]);
+      }
+      await warehouseRepository.activity({
+        orderNumber,
+        type: 'rider_collected',
+        message: `${user.name} collected ${expected.length} verified bag(s)`,
+        user
+      });
+      return updated;
     });
-    await warehouseRepository.activity({
-      orderNumber,
-      type: 'rider_collected',
-      message: `${user.name} collected ${expected.length} verified bag(s)`,
-      user
-    });
-    return updated;
   },
   async verifyQr(orderNumber, riderId, reference, user) {
     const order = await this.get(orderNumber);

@@ -477,6 +477,53 @@ describe('admin orders', () => {
     assert.equal(back.payload.error.message, "Invalid status transition from 'packing' to 'confirmed'");
   });
 
+  it('refuses manual admin progression to out_for_delivery and delivered', async () => {
+    const created = await request('/orders', { method: 'POST', body: validOrder });
+    assert.equal(created.status, 201);
+    const orderNumber = created.payload.data.orderNumber;
+    const fulfilmentMessage = 'Use the existing warehouse and rider fulfilment workflows to commit or progress delivery';
+
+    // Both delivery states are rider-controlled and must be rejected with the
+    // existing fulfilment-workflow 400, regardless of the current status.
+    const outForDelivery = await request(`/admin/orders/${orderNumber}`, {
+      method: 'PATCH',
+      token: adminToken,
+      body: { status: 'out_for_delivery' }
+    });
+    assert.equal(outForDelivery.status, 400);
+    assert.equal(outForDelivery.payload.error.message, fulfilmentMessage);
+
+    const delivered = await request(`/admin/orders/${orderNumber}`, {
+      method: 'PATCH',
+      token: adminToken,
+      body: { status: 'delivered' }
+    });
+    assert.equal(delivered.status, 400);
+    assert.equal(delivered.payload.error.message, fulfilmentMessage);
+
+    // Rejected attempts must not partially update the order.
+    const afterRejections = await request(`/admin/orders/${orderNumber}`, { token: adminToken });
+    assert.equal(afterRejections.status, 200);
+    assert.equal(afterRejections.payload.data.status, 'placed');
+
+    // The guard also holds once the rider workflow has genuinely reached
+    // out_for_delivery: the admin still cannot commit delivery manually.
+    const record = memoryStore.orders.find((item) => item.orderNumber === orderNumber);
+    record.status = 'out_for_delivery';
+    record.rider = { ...(record.rider || {}), status: 'collected' };
+
+    const deliveredWhileOutForDelivery = await request(`/admin/orders/${orderNumber}`, {
+      method: 'PATCH',
+      token: adminToken,
+      body: { status: 'delivered' }
+    });
+    assert.equal(deliveredWhileOutForDelivery.status, 400);
+    assert.equal(deliveredWhileOutForDelivery.payload.error.message, fulfilmentMessage);
+
+    const unchanged = await request(`/admin/orders/${orderNumber}`, { token: adminToken });
+    assert.equal(unchanged.payload.data.status, 'out_for_delivery');
+  });
+
   it('rejects stage payloads and persists the validated status field', async () => {
     const created = await request('/orders', { method: 'POST', body: validOrder });
     assert.equal(created.status, 201);

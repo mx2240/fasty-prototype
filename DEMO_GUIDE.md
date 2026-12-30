@@ -61,11 +61,17 @@ frontend source or a `VITE_*` environment variable.
 ### 4. Rider completion
 
 1. Switch to **RIDER · Yaw** and open **Deliveries**.
-2. Verify the bag reference and collect the order.
+2. Verify the bag reference and collect the order. Collection is the transition itself: confirming
+   verified collection automatically moves the order to `Out for delivery` and records the
+   `rider_collected` activity entry.
 3. Return to the customer tracking URL, or open the order reference from **Track order**, to show
    `Out for delivery`.
 4. Use the simulated delivery PIN shown in the Admin delivery record to complete delivery.
 5. Return to tracking and show the final `Delivered` state.
+
+There are no manual **Start delivery** or **Mark delivered** buttons in Admin → Orders: the admin
+confirms orders, assigns riders and monitors progress, while the warehouse and the rider progress
+the delivery itself.
 
 ### 5. Cancellation and issue review
 

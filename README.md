@@ -359,7 +359,10 @@ Implemented and covered in the prototype:
 - Customer storefront, checkout, order tracking and cancellation.
 - Admin dashboard, order management, cancellation review, inventory and rider assignment.
 - Warehouse claiming, picking, shortage/damage reporting, bagging, packing, pickup and dispatch handover.
-- Rider assignment, bag verification, delivery PIN verification and issue reporting.
+- Rider assignment, bag verification, rider-confirmed collection (which automatically sets the
+  order to `out_for_delivery`), delivery PIN verification and issue reporting. Delivery
+  progression is rider-controlled: the admin order-detail UI offers no manual **Start delivery**
+  or **Mark delivered** action, and the admin status endpoint rejects those transitions.
 - Inventory reservation at checkout, exactly-once cancellation release, and stock/reservation
   settlement when pickup or delivery is completed.
 - Four runtime theme presets and responsive customer, admin, warehouse and rider interfaces.

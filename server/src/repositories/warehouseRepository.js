@@ -162,7 +162,13 @@ export const warehouseRepository = {
 
   async activity({ orderNumber = '', productId = '', type, message, user }) {
     const record = { orderNumber, productId, type, message, userId: user.id, userName: user.name, createdAt: now(), metadata: {} };
-    if (env.dbMode === 'mongodb') return (await WarehouseActivity.create(record)).toObject();
+    if (env.dbMode === 'mongodb') {
+      const [activity] = await WarehouseActivity.create(
+        [record],
+        sessionOptions(getActiveMongoSession())
+      );
+      return activity.toObject();
+    }
     const activity = { ...record, id: `wha-${Date.now()}-${Math.random().toString(16).slice(2)}` };
     memoryStore.warehouseActivities.unshift(activity);
     return activity;

@@ -1,4 +1,5 @@
 import { hasEstablishedActiveReservation } from './paymentCompatibility.js';
+import { conflict } from './ApiError.js';
 
 /**
  * Canonical server-side fulfilment eligibility for both new Stage 3.4 prepaid
@@ -50,9 +51,11 @@ export function isFulfilmentEligible(order) {
 
 export function assertFulfilmentEligible(order, message = 'Order is not eligible for fulfilment') {
   if (!isFulfilmentEligible(order)) {
-    const error = new Error(message);
+    // ApiError-backed so the shared error handler returns the intended 409;
+    // a plain Error with only a statusCode property would surface as a 500.
+    // The legacy name/code are preserved for existing consumers.
+    const error = conflict(message);
     error.name = 'FulfilmentIneligibleError';
-    error.statusCode = 409;
     error.code = 'FULFILMENT_INELIGIBLE';
     throw error;
   }
