@@ -12,7 +12,14 @@ import {
   Store,
   Truck
 } from 'lucide-react';
-import { createOrder, getCheckoutConfig } from '../api/endpoints.js';
+import {
+  attemptOrderPayment,
+  createOrder,
+  createPrepaidOrder,
+  getCheckoutConfig,
+  getOrder,
+  getOrderPaymentStatus
+} from '../api/endpoints.js';
 import { PromoCodeForm } from '../components/cart/PromoCodeForm.jsx';
 import { Alert } from '../components/ui/Alert.jsx';
 import { Badge } from '../components/ui/Badge.jsx';
@@ -32,6 +39,12 @@ import {
   validateCheckoutForm
 } from '../utils/checkoutForm.js';
 import { rememberOrder } from '../utils/orderStorage.js';
+import {
+  clearPaymentRecovery,
+  readPaymentRecovery,
+  storePaymentRecovery,
+  updatePaymentRecovery
+} from '../utils/paymentRecovery.js';
 
 const PAYMENT_ICONS = {
   momo_mtn_simulated: Banknote,
@@ -64,6 +77,10 @@ export function CheckoutPage() {
   const [errors, setErrors] = useState({});
   const [submitError, setSubmitError] = useState(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [paymentOutcome, setPaymentOutcome] = useState(null);
+  const [checkoutIdempotencyKey, setCheckoutIdempotencyKey] = useState('');
+  const [selectedPaymentOutcome, setSelectedPaymentOutcome] = useState('');
+  const [recoveryOrder, setRecoveryOrder] = useState(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -122,6 +139,31 @@ export function CheckoutPage() {
     );
   }, [config]);
 
+  useEffect(() => {
+    if (!demoUser?.id) return;
+    const recovery = readPaymentRecovery(demoUser.id);
+    if (!recovery?.checkoutKey) return;
+
+    setCheckoutIdempotencyKey(recovery.checkoutKey);
+    if (recovery.orderNumber) {
+      getOrder(recovery.orderNumber, demoToken)
+        .then((payload) => {
+          const order = payload.data;
+          setRecoveryOrder(order);
+          updatePaymentRecovery(demoUser.id, {
+            stateVersion: Number.isInteger(order?.stateVersion) ? order.stateVersion : recovery.stateVersion,
+            phase: order?.payment?.status === 'simulated_pending' ? 'payment' : 'terminal'
+          });
+          if (order?.payment?.status === 'simulated_paid' || order?.payment?.status === 'simulated_failed') {
+            rememberOrder(order.orderNumber);
+          }
+        })
+        .catch(() => {
+          setRecoveryOrder(null);
+        });
+    }
+  }, [demoUser?.id, demoToken]);
+
   const updateField = (field, value) => {
     setForm((current) => updateCheckoutField(current, field, value));
     setErrors((current) => {
@@ -145,7 +187,15 @@ export function CheckoutPage() {
 
   const handleSubmit = async (event) => {
     event.preventDefault();
+    if (isSubmitting) return;
     setSubmitError(null);
+    setPaymentOutcome(null);
+
+    if (!selectedPaymentOutcome) {
+      setSubmitError('Choose a simulated payment outcome before placing the demo order.');
+      return;
+    }
+
     const nextErrors = validate();
     setErrors(nextErrors);
     if (Object.keys(nextErrors).length > 0) {
@@ -164,14 +214,137 @@ export function CheckoutPage() {
         notes: form.notes.trim(),
         paymentMethod: form.paymentMethod,
         items: lines.map(({ product, quantity }) => ({ productId: product.id, quantity })),
-        ...(appliedPromo?.code ? { promoCode: appliedPromo.code } : {}),
-        ...(demoToken ? { demoToken } : {})
+        ...(appliedPromo?.code ? { promoCode: appliedPromo.code } : {})
       };
-      const result = await createOrder(payload);
-      clearCart();
-      rememberOrder(result.data.orderNumber);
-      notify('Simulated demo order placed successfully', 'success');
-      navigate(`/orders/${encodeURIComponent(result.data.orderNumber)}/confirmation`);
+
+      if (form.paymentMethod === 'cash_on_delivery_simulated') {
+        const result = await createOrder({ ...payload, ...(demoToken ? { demoToken } : {}) });
+        clearCart();
+        rememberOrder(result.data.orderNumber);
+        notify('Legacy simulated COD order placed', 'success');
+        navigate(`/orders/${encodeURIComponent(result.data.orderNumber)}/confirmation`);
+        return;
+      }
+
+      if (!demoToken || demoUser?.role !== 'customer') {
+        setSubmitError('Select the Demo Customer profile before using prepaid simulated checkout.');
+        return;
+      }
+
+      const existingRecovery = readPaymentRecovery(demoUser.id);
+      let stableCheckoutKey = checkoutIdempotencyKey
+        || existingRecovery?.checkoutKey
+        || createRecoveryCheckoutKey();
+      setCheckoutIdempotencyKey(stableCheckoutKey);
+      storePaymentRecovery(demoUser.id, {
+        checkoutKey: stableCheckoutKey,
+        orderNumber: existingRecovery?.orderNumber || '',
+        paymentKey: existingRecovery?.paymentKey || createRecoveryPaymentKey(stableCheckoutKey),
+        stateVersion: existingRecovery?.stateVersion ?? null,
+        phase: 'checkout'
+      });
+
+      let order;
+      if (existingRecovery?.orderNumber) {
+        const existing = await getOrder(existingRecovery.orderNumber, demoToken);
+        order = existing.data;
+      } else {
+        const checkout = await createPrepaidOrder(
+          { ...payload, idempotencyKey: stableCheckoutKey },
+          demoToken,
+          stableCheckoutKey
+        );
+        order = checkout.data;
+        updatePaymentRecovery(demoUser.id, {
+          orderNumber: order.orderNumber,
+          paymentKey: createRecoveryPaymentKey(stableCheckoutKey),
+          stateVersion: Number.isInteger(order.stateVersion) ? order.stateVersion : null,
+          phase: 'payment'
+        });
+        rememberOrder(order.orderNumber);
+      }
+
+      if (order.payment?.status === 'simulated_paid' || order.payment?.status === 'simulated_failed') {
+        clearPaymentRecovery(demoUser.id);
+        setRecoveryOrder(order);
+        setPaymentOutcome({
+          outcome: order.payment.status === 'simulated_paid' ? 'success' : 'failure',
+          status: order.payment.status
+        });
+        if (order.payment.status === 'simulated_paid') {
+          clearCart();
+          navigate(`/orders/${encodeURIComponent(order.orderNumber)}/confirmation`);
+        }
+        return;
+      }
+
+      const currentRecovery = readPaymentRecovery(demoUser.id);
+      const resolvingPendingAttempt = Boolean(order.payment?.currentAttemptId)
+        && selectedPaymentOutcome !== 'pending';
+      const paymentKey = resolvingPendingAttempt
+        ? createRecoveryPaymentKey(stableCheckoutKey, `resolve-${selectedPaymentOutcome}`)
+        : currentRecovery?.paymentKey || createRecoveryPaymentKey(stableCheckoutKey);
+      updatePaymentRecovery(demoUser.id, {
+        orderNumber: order.orderNumber,
+        paymentKey,
+        stateVersion: Number.isInteger(order.stateVersion) ? order.stateVersion : null,
+        phase: 'payment'
+      });
+
+      let payment;
+      try {
+        payment = await attemptOrderPayment(
+          order.orderNumber,
+          {
+            outcome: selectedPaymentOutcome,
+            paymentMethod: form.paymentMethod,
+            expectedStateVersion: order.stateVersion
+          },
+          demoToken,
+          paymentKey
+        );
+      } catch (paymentError) {
+        const details = Array.isArray(paymentError.details)
+          ? ` (${paymentError.details.map((item) => item.message).join('; ')})`
+          : '';
+        setSubmitError(`${paymentError.message}${details}`);
+        if (paymentError.status === 0 || paymentError.name === 'AbortError') {
+          setPaymentOutcome({ outcome: 'pending', status: 'simulated_pending' });
+          setRecoveryOrder(order);
+        } else {
+          setPaymentOutcome({ outcome: 'pending', status: 'simulated_pending' });
+        }
+        return;
+      }
+
+      const status = payment.data?.status;
+      setPaymentOutcome({
+        outcome: status === 'simulated_paid' ? 'success' : status === 'simulated_pending' ? 'pending' : 'failure',
+        status
+      });
+
+      if (status === 'simulated_paid') {
+        clearCart();
+        rememberOrder(order.orderNumber);
+        clearPaymentRecovery(demoUser.id);
+        notify('Simulated payment successful', 'success');
+        navigate(`/orders/${encodeURIComponent(order.orderNumber)}/confirmation`);
+      } else if (status === 'simulated_pending') {
+        const statusResult = await getOrderPaymentStatus(order.orderNumber, demoToken);
+        setRecoveryOrder(order);
+        updatePaymentRecovery(demoUser.id, {
+          orderNumber: order.orderNumber,
+          paymentKey,
+          stateVersion: Number.isInteger(order.stateVersion) ? order.stateVersion : null,
+          phase: 'payment'
+        });
+        setPaymentOutcome({ outcome: 'pending', status: statusResult.data?.status || 'simulated_pending' });
+      } else if (status === 'simulated_failed') {
+        rememberOrder(order.orderNumber);
+        clearPaymentRecovery(demoUser.id);
+        notify('Simulated payment failed', 'error');
+        setRecoveryOrder(order);
+      }
     } catch (err) {
       const details = Array.isArray(err.details)
         ? ` (${err.details.map((item) => item.message).join('; ')})`
@@ -231,6 +404,26 @@ export function CheckoutPage() {
         {config?.prototypeNotice ||
           'Fictional sample data only. Do not enter real customer information or payment credentials.'}
       </Alert>
+
+      {recoveryOrder && recoveryOrder.payment?.status === 'simulated_pending' && (
+        <Alert tone="info" title="Recovered simulated payment" className="mt-4" data-testid="payment-recovery">
+          Existing order <span className="font-mono font-bold">{recoveryOrder.orderNumber}</span> is pending.
+          The persisted status is <strong>simulated_pending</strong>. Its reservation remains active and fulfilment has not started.
+          Select an explicit success or failure outcome below to resolve it.
+        </Alert>
+      )}
+
+      {paymentOutcome && (
+        <Alert
+          tone={paymentOutcome.outcome === 'success' ? 'success' : paymentOutcome.outcome === 'pending' ? 'info' : 'error'}
+          title="Simulated payment outcome"
+          className="mt-4"
+        >
+          {paymentOutcome.outcome === 'pending' && 'The simulated payment is pending. No fulfilment is started until an explicit successful or failed outcome is received.'}
+          {paymentOutcome.outcome === 'failure' && 'The simulated payment failed. The server released the inventory reservation and fulfilment cannot proceed.'}
+          {paymentOutcome.outcome === 'success' && 'The simulated payment succeeded. No real transaction occurred.'}
+        </Alert>
+      )}
 
       {configError && (
         <Alert tone="error" title="Checkout options could not be refreshed" className="mt-4">
@@ -460,6 +653,40 @@ export function CheckoutPage() {
                 })}
               </div>
             )}
+
+            <fieldset className="mt-5 border-t border-surface-border pt-5" data-testid="simulated-outcome-options">
+              <legend className="text-sm font-extrabold text-ink">Simulated payment outcome</legend>
+              <p className="mt-1 text-xs text-ink-muted">
+                Choose the exact demo result. No outcome is selected automatically.
+              </p>
+              <div className="mt-3 grid gap-2 sm:grid-cols-3">
+                {[
+                  { id: 'success', label: 'Simulate success', detail: 'Confirm this demo order' },
+                  { id: 'pending', label: 'Simulate pending', detail: 'Keep it awaiting an outcome' },
+                  { id: 'failure', label: 'Simulate failure', detail: 'Release the demo reservation' }
+                ].map((outcome) => (
+                  <label
+                    key={outcome.id}
+                    className={`cursor-pointer rounded-xl border p-3 transition-colors ${
+                      selectedPaymentOutcome === outcome.id
+                        ? 'border-brand bg-brand-soft/60'
+                        : 'border-surface-border bg-surface-alt hover:border-brand/50'
+                    }`}
+                  >
+                    <input
+                      type="radio"
+                      name="simulatedPaymentOutcome"
+                      value={outcome.id}
+                      checked={selectedPaymentOutcome === outcome.id}
+                      onChange={() => setSelectedPaymentOutcome(outcome.id)}
+                      className="mr-2 accent-brand"
+                    />
+                    <span className="text-sm font-bold text-ink">{outcome.label}</span>
+                    <span className="mt-1 block pl-5 text-[11px] text-ink-muted">{outcome.detail}</span>
+                  </label>
+                ))}
+              </div>
+            </fieldset>
           </Card>
         </div>
 

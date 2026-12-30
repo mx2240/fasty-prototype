@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { Check, Copy, MapPin, ShieldAlert, Truck, UserRound } from 'lucide-react';
-import { ORDER_STATUS_LABELS } from '../../config/storefront.js';
+import { getFulfilmentLifecycle, getPaymentLifecycle } from '../../utils/lifecycle.js';
 import { formatGhs } from '../../utils/cartMath.js';
 import { Badge } from '../ui/Badge.jsx';
 import { Card } from '../ui/Card.jsx';
@@ -34,17 +34,19 @@ export function OrderReference({ orderNumber }) {
   );
 }
 
-export function OrderStatusBadge({ status }) {
-  return <Badge tone="brand">{ORDER_STATUS_LABELS[status] || status}</Badge>;
+export function OrderStatusBadge({ status, order }) {
+  const lifecycle = getFulfilmentLifecycle(order || { status });
+  return <Badge tone={lifecycle.tone === 'error' ? 'warning' : lifecycle.tone}>{lifecycle.label}</Badge>;
 }
 
 export function OrderDetails({ order }) {
+  const paymentLifecycle = getPaymentLifecycle(order.payment);
   return (
     <div className="grid gap-6 lg:grid-cols-[1.35fr_1fr]">
       <Card className="p-6">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <h2 className="text-lg font-extrabold text-ink">Ordered items</h2>
-          <OrderStatusBadge status={order.status} />
+          <OrderStatusBadge status={order.status} order={order} />
         </div>
 
         <ul className="mt-5 divide-y divide-surface-border">
@@ -119,9 +121,9 @@ export function OrderDetails({ order }) {
               <div>
                 <dt className="font-bold text-ink">Payment</dt>
                 <dd className="text-ink-muted">
-                  <Badge tone="warning" className="mt-1">
+                  <Badge tone={paymentLifecycle.tone === 'error' ? 'warning' : paymentLifecycle.tone} className="mt-1">
                     <ShieldAlert className="h-3 w-3" aria-hidden="true" />
-                    Simulated · {order.payment?.status || 'simulated_paid'}
+                    {paymentLifecycle.label}
                   </Badge>
                 </dd>
                 <dd className="mt-1 text-ink-muted">

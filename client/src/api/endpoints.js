@@ -24,8 +24,31 @@ export const validatePromoCode = (payload) =>
 export const createOrder = (payload) =>
   apiRequest('/orders', { method: 'POST', body: payload });
 
+export const createPrepaidOrder = (payload, demoToken, idempotencyKey) =>
+  apiRequest('/orders/prepaid', {
+    method: 'POST',
+    body: payload,
+    demoToken,
+    idempotencyKey
+  });
+
+export const getMyOrders = (demoToken) =>
+  apiRequest('/orders/me', { demoToken });
+
+export const getOrderPaymentStatus = (orderNumber, demoToken) =>
+  apiRequest(`/orders/${encodeURIComponent(orderNumber)}/payment`, { demoToken });
+
+export const attemptOrderPayment = (orderNumber, payload, demoToken, idempotencyKey) =>
+  apiRequest(`/orders/${encodeURIComponent(orderNumber)}/payment`, {
+    method: 'POST',
+    body: payload,
+    demoToken,
+    idempotencyKey
+  });
+
 export const getOrder = (orderNumber, token) =>
   apiRequest(`/orders/${encodeURIComponent(orderNumber)}`, { demoToken: token });
+
 export const requestOrderCancellation = (orderNumber, body, token) =>
   apiRequest(`/orders/${encodeURIComponent(orderNumber)}/cancel`, {
     method: 'POST',

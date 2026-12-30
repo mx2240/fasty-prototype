@@ -10,6 +10,7 @@ import { Card } from '../components/ui/Card.jsx';
 import { Spinner } from '../components/ui/Spinner.jsx';
 import { formatGhs } from '../utils/cartMath.js';
 import { useTheme } from '../theme/ThemeProvider.jsx';
+import { getFulfilmentLifecycle, getPaymentLifecycle } from '../utils/lifecycle.js';
 
 export function OrderConfirmationPage() {
   const { orderNumber } = useParams();
@@ -56,6 +57,11 @@ export function OrderConfirmationPage() {
     );
   }
 
+  const fulfilment = getFulfilmentLifecycle(order);
+  const paymentLifecycle = getPaymentLifecycle(order.payment);
+  const paymentSuccessful = paymentLifecycle.outcome === 'success';
+  const awaitingPayment = paymentLifecycle.outcome === 'pending';
+
   return (
     <div className="mx-auto max-w-7xl space-y-8 px-4 py-8 sm:px-6 lg:px-8">
       <Card className="hero-glow overflow-hidden p-7 sm:p-10">
@@ -64,19 +70,24 @@ export function OrderConfirmationPage() {
             <span className="flex h-14 w-14 items-center justify-center rounded-2xl bg-brand text-brand-on shadow-card">
               <CheckCircle2 className="h-7 w-7" aria-hidden="true" />
             </span>
-            <Badge tone="success" className="mt-5">Demo order placed</Badge>
+            <Badge tone={fulfilment.tone === 'error' ? 'warning' : fulfilment.tone} className="mt-5">
+              {fulfilment.label}
+            </Badge>
             <h1 className="mt-3 text-3xl font-extrabold tracking-tight text-ink sm:text-4xl">
-              Thank you — your sample order is confirmed!
+              {paymentSuccessful
+                ? 'Thank you — your simulated payment was successful.'
+                : awaitingPayment
+                  ? 'Your demo order is awaiting simulated payment.'
+                  : 'Your demo order is not ready for fulfilment.'}
             </h1>
             <p className="mt-2 max-w-2xl text-sm text-ink-muted">
-              This is a simulated FASTY prototype order. No payment was processed and no real
-              delivery has been scheduled.
+              This is a simulated FASTY prototype order. No real payment or delivery is being processed.
             </p>
             <div className="mt-5 flex flex-wrap items-center gap-3">
               <OrderReference orderNumber={order.orderNumber} />
-              <Badge tone="warning">
+              <Badge tone={paymentLifecycle.tone === 'error' ? 'warning' : paymentLifecycle.tone}>
                 <ShieldAlert className="h-3.5 w-3.5" aria-hidden="true" />
-                Payment: simulated ({order.payment?.status || 'simulated_paid'})
+                {paymentLifecycle.label}
               </Badge>
             </div>
           </div>

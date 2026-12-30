@@ -1,3 +1,4 @@
+import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { ArrowRight, LogOut, MapPin, Palette, ShieldCheck, UserRound } from 'lucide-react';
 import { Badge } from '../components/ui/Badge.jsx';
@@ -7,11 +8,45 @@ import { useCart } from '../context/CartContext.jsx';
 import { useTheme } from '../theme/ThemeProvider.jsx';
 import { formatGhs } from '../utils/cartMath.js';
 import { readRecentOrders } from '../utils/orderStorage.js';
+import { getMyOrders } from '../api/endpoints.js';
+import { Alert } from '../components/ui/Alert.jsx';
+import { Spinner } from '../components/ui/Spinner.jsx';
+import { normalizeApiError } from '../utils/apiErrors.js';
+import { getFulfilmentLifecycle, getPaymentLifecycle } from '../utils/lifecycle.js';
 
 export function AccountPage() {
-  const { demoUser, demoUsers, loginAs, logout, isAdmin, activePreset, visiblePreset } = useTheme();
+  const { demoUser, demoUsers, demoToken, loginAs, logout, isAdmin, activePreset, visiblePreset } = useTheme();
   const { deliveryArea, subtotalGhs, rawItemCount } = useCart();
   const recentOrders = readRecentOrders();
+  const [history, setHistory] = useState([]);
+  const [historyLoading, setHistoryLoading] = useState(false);
+  const [historyError, setHistoryError] = useState(null);
+  const [historyAttempt, setHistoryAttempt] = useState(0);
+
+  useEffect(() => {
+    if (!demoUser || demoUser.role !== 'customer') {
+      setHistory([]);
+      setHistoryError(null);
+      setHistoryLoading(false);
+      return;
+    }
+
+    let active = true;
+    setHistoryLoading(true);
+    setHistoryError(null);
+    getMyOrders(demoToken)
+      .then((payload) => {
+        if (active) setHistory(Array.isArray(payload.data) ? payload.data : []);
+      })
+      .catch((error) => {
+        if (active) setHistoryError(normalizeApiError(error));
+      })
+      .finally(() => {
+        if (active) setHistoryLoading(false);
+      });
+
+    return () => { active = false; };
+  }, [demoUser, demoToken, historyAttempt]);
 
   const handleRoleChange = async (event) => {
     const email = event.target.value;
@@ -129,6 +164,44 @@ export function AccountPage() {
           </div>
         </Card>
       </div>
+
+      {demoUser?.role === 'customer' && (
+        <Card className="mt-6 p-6">
+          <div className="flex items-center justify-between gap-3">
+            <h2 className="text-base font-extrabold text-ink">Your order history</h2>
+            <Button variant="ghost" size="sm" disabled={historyLoading} onClick={() => setHistoryAttempt((value) => value + 1)}>
+              {historyLoading ? 'Refreshing…' : 'Refresh'}
+            </Button>
+          </div>
+
+          {historyLoading && <div className="mt-4"><Spinner label="Loading your orders" /> Loading your orders…</div>}
+          {historyError && (
+            <Alert tone="error" title="Could not load order history" className="mt-4">
+              {historyError}
+            </Alert>
+          )}
+          {!historyLoading && !historyError && history.length === 0 && (
+            <p className="mt-4 text-sm text-ink-muted">No orders are associated with this demo profile.</p>
+          )}
+          {!historyLoading && !historyError && history.length > 0 && (
+            <div className="mt-4 divide-y divide-surface-border rounded-xl border border-surface-border">
+              {history.map((order) => {
+                const fulfilment = getFulfilmentLifecycle(order);
+                const payment = getPaymentLifecycle(order.payment);
+                return (
+                  <Link key={order.orderNumber} to={`/orders/${encodeURIComponent(order.orderNumber)}`} className="block px-4 py-3 hover:bg-surface-alt">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="font-mono text-xs font-bold text-brand-dark">{order.orderNumber}</span>
+                      <Badge tone={fulfilment.tone === 'error' ? 'warning' : fulfilment.tone}>{fulfilment.label}</Badge>
+                    </div>
+                    <p className="mt-1 text-xs text-ink-muted">{payment.label} · {formatGhs(order.totalGhs)}</p>
+                  </Link>
+                );
+              })}
+            </div>
+          )}
+        </Card>
+      )}
 
       {recentOrders.length > 0 && (
         <Card className="mt-6 p-6">
